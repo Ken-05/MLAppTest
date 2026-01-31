@@ -1,0 +1,175 @@
+import time
+import asyncio
+from fastapi import FastAPI, Request, Response, BackgroundTasks, status
+from fastapi.responses import JSONResponse
+import httpx
+import redis.asyncio as redis
+from contextlib import asynccontextmanager
+
+import json
+from datetime import datetime
+
+from app.schemas import TransactionIn, OfferResult, OfferRequest
+from app.config import settings
+from app.services.member_client import MemberDataClient
+from app.services.prediction_client import PredictionClient
+from app.services.offer_client import OfferClient
+from app.services.feature_engine import FeatureEngine
+from app.services.idempotency import IdempotencyService
+from app.services.resilience import CircuitBreaker, ConcurrencyLimiter
+from app.observability.logging import setup_logging, generate_request_id, RequestLogger
+from app.observability.metrics import metrics
+
+
+
+setup_logging(settings.LOG_LEVEL)
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    app.state.http = httpx.AsyncClient(timeout=settings.HTTP_TIMEOUT, limits=httpx.Limits(max_connections=settings.MAX_CONNECTIONS))
+    app.state.redis = redis.from_url(settings.REDIS_URL, decode_responses=True)
+
+    # Resilience components
+    app.state.cb_member = CircuitBreaker(settings.CB_FAILURE_THRESHOLD, settings.CB_RECOVERY_SECONDS)
+    app.state.cb_prediction = CircuitBreaker(settings.CB_FAILURE_THRESHOLD, settings.CB_RECOVERY_SECONDS)
+    app.state.cb_offer = CircuitBreaker(settings.CB_FAILURE_THRESHOLD, settings.CB_RECOVERY_SECONDS)
+    app.state.limiter = ConcurrencyLimiter(settings.EXTERNAL_CONCURRENCY_LIMIT)
+    app.state.idempotency = IdempotencyService(app.state.redis, settings.IDEMPOTENCY_TTL_SECONDS)
+
+    yield
+    await app.state.http.aclose()
+    await app.state.redis.close()
+
+
+app = FastAPI(lifespan=lifespan)
+
+
+@app.get("/health")
+async def health():
+    try:
+        await app.state.redis.ping()
+        return {"status": "ok"}
+    except Exception:
+        return Response(status_code=503)
+
+def build_dlq_payload(stage: str, raw: TransactionIn, error: str):
+    return {
+        "stage": stage,
+        "error": error,
+        "data": raw.dict(),
+        "timestamp": datetime.utcnow().isoformat() + "Z",
+    }
+
+@app.post("/process-transaction", response_model=OfferResult)
+async def process_transaction(raw: TransactionIn, request: Request, background_tasks: BackgroundTasks):
+    request_id = generate_request_id()
+    logger = RequestLogger(app.logger if hasattr(app, "logger") else app, request_id)
+    start_total = time.perf_counter()
+
+    # Validation
+    if not raw.memberId:
+        return JSONResponse(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, content={"error": "memberId is required"})
+
+
+    # # Idempotency
+    # idempotency_key = f"seen:{raw.memberId}:{raw.lastTransactionUtcTs}"
+    # if raw.lastTransactionUtcTs and await app.state.redis.exists(idempotency_key):
+    #     metrics.increment("duplicates")
+    #     return OfferResult(memberId=raw.memberId, offer="duplicate", status="duplicate")
+    # if raw.lastTransactionUtcTs:
+    #     await app.state.redis.setex(idempotency_key, 300, "1")
+
+    # Idempotency
+    if raw.lastTransactionUtcTs:
+        if await app.state.idempotency.is_duplicate(raw.memberId, raw.lastTransactionUtcTs):
+            metrics.increment("duplicates")         # in-memory counter
+            return OfferResult(memberId=raw.memberId, offer="duplicate", status="duplicate")
+        await app.state.idempotency.mark_seen(raw.memberId, raw.lastTransactionUtcTs)
+
+    member_client = MemberDataClient(
+        app.state.http, app.state.redis, app.state.cb_member, app.state.limiter
+    )
+    prediction_client = PredictionClient(
+        app.state.http, app.state.cb_prediction, app.state.limiter
+    )
+    offer_client = OfferClient(
+        app.state.http, app.state.cb_offer, app.state.limiter
+    )
+
+    # Fetch history
+    t0 = time.perf_counter()
+    history = await member_client.get_member_data(raw.memberId)
+
+    fetch_elapsed_ms = (time.perf_counter() - t0) * 1000
+    background_tasks.add_task(metrics.record_latency, "fetch_history", fetch_elapsed_ms)
+
+    # metrics.record_latency("fetch_history", (time.perf_counter() - t0) * 1000)
+
+    # Feature engineering
+    t1 = time.perf_counter()
+    features = FeatureEngine.compute_features(raw.dict(), history)
+
+    feature_elapsed_ms = (time.perf_counter() - t1) * 1000
+    background_tasks.add_task(metrics.record_latency, "feature_engineering", feature_elapsed_ms)
+    background_tasks.add_task(logger.log, "features_computed", features=features.dict())
+
+    # metrics.record_latency("feature_engineering", (time.perf_counter() - t1) * 1000)
+    # logger.log("features_computed", features=features.dict())
+
+    # Predictions (parallel)
+    t2 = time.perf_counter()
+    try:
+        predictions = await prediction_client.predict(features)
+
+        predict_elapsed_ms = (time.perf_counter() - t2) * 1000
+        background_tasks.add_task(metrics.record_latency, "prediction", predict_elapsed_ms)
+        background_tasks.add_task(logger.log, "predictions_received", predictions=predictions.dict())
+
+        # metrics.record_latency("prediction", (time.perf_counter() - t2) * 1000)
+        # logger.log("predictions_received", predictions=predictions.dict())
+    except Exception as e:
+        background_tasks.add_task(logger.error, "prediction_failed", error=str(e))
+
+        # logger.error("prediction_failed", error=str(e))
+        background_tasks.add_task(
+            app.state.redis.lpush,
+            "dlq:prediction_failed",
+            json.dumps(build_dlq_payload("prediction", raw, str(e))),
+        )
+        metrics.increment("prediction_errors")
+        return OfferResult(memberId=raw.memberId, offer=settings.DEFAULT_OFFER, status="degraded")
+
+    # Offer assignment
+    t3 = time.perf_counter()
+    try:
+        offer = await offer_client.assign_offer(predictions)
+
+        offer_elapsed_ms = (time.perf_counter() - t3) * 1000
+        background_tasks.add_task(metrics.record_latency, "offer_assignment", offer_elapsed_ms)
+        background_tasks.add_task(logger.log, "offer_assigned", offer=offer)
+
+        # metrics.record_latency("offer_assignment", (time.perf_counter() - t3) * 1000)
+        # logger.log("offer_assigned", offer=offer)
+    except Exception as e:
+        background_tasks.add_task(logger.error, "offer_engine_failed", error=str(e))
+        # logger.error("offer_engine_failed", error=str(e))
+        background_tasks.add_task(
+            app.state.redis.lpush,
+            "dlq:offer_failed",
+            json.dumps(build_dlq_payload("offer_assignment", raw, str(e))),
+        )
+        metrics.increment("offer_errors")
+        offer = settings.DEFAULT_OFFER
+
+    # Persist member data asynchronously
+    background_tasks.add_task(member_client.store_member_data, raw)
+
+    # Final metrics
+    total_elapsed_ms = (time.perf_counter() - start_total) * 1000
+    background_tasks.add_task(metrics.record_latency, "total", total_elapsed_ms)
+
+    # metrics.record_latency("total", (time.perf_counter() - start_total) * 1000)
+    metrics.increment("requests")
+
+    return OfferResult(memberId=raw.memberId, offer=offer, status="success")

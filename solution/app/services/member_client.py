@@ -1,0 +1,60 @@
+import httpx
+import json
+from typing import List
+from app.schemas import MemberData
+from app.config import settings
+from app.observability.metrics import metrics
+from app.services.resilience import CircuitBreaker, ConcurrencyLimiter
+
+
+class MemberDataClient:
+    def __init__(self, client: httpx.AsyncClient, redis, breaker: CircuitBreaker, limiter: ConcurrencyLimiter):
+        self.client = client
+        self.redis = redis
+        self.breaker = breaker
+        self.limiter = limiter
+
+    async def get_member_data(self, member_id: str) -> List[dict]:
+        # cache_key = f"hist:{member_id}"
+        # cached = await self.redis.get(cache_key)
+        # if cached:
+        #     metrics.increment("member_cache_hit")
+        #     return json.loads(cached)
+
+        if not self.breaker.allow_request():
+            metrics.increment("member_cb_open")
+            return []
+
+        async def _call():
+            resp = await self.client.get(f"{settings.MEMBER_DATA_URL}/member_data/{member_id}")
+            if resp.status_code == 404:
+                return []
+            resp.raise_for_status()
+            return resp.json()
+
+        try:
+            data = await self.limiter.run(_call)
+            # await self.redis.setex(cache_key, settings.MEMBER_CACHE_TTL_SECONDS, json.dumps(data))
+            self.breaker.record_success()
+            return data
+        except Exception:
+            self.breaker.record_failure()
+            metrics.increment("member_fetch_errors")
+            return []
+
+    async def store_member_data(self, data: MemberData) -> None:
+        if not self.breaker.allow_request():
+            metrics.increment("member_store_cb_open")
+            return
+
+        async def _call():
+            await self.client.post(f"{settings.MEMBER_DATA_URL}/member_data", json=data.dict())
+
+        try:
+            await self.limiter.run(_call)
+            await self.redis.delete(f"hist:{data.memberId}")    # invalidate current cache for data update store
+
+            self.breaker.record_success()
+        except Exception:
+            self.breaker.record_failure()
+            metrics.increment("member_store_errors")
