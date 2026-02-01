@@ -43,3 +43,21 @@ class ResponseStatus(str, Enum):
     DEGRADED = "degraded"
     SUCCESS = "success"
     DUPLICATE = "duplicate"
+
+class FetchStatus(str, Enum):
+    SUCCESS = "success"
+    FAILED = "failed"
+
+class FeatureStatus(str, Enum):
+    SUCCESS = "success"
+    FAILED = "failed"
+
+class PredictStatus(str, Enum):
+    SUCCESS = "success"
+    FAILED = "failed"
+
+class OfferStatus(str, Enum):
+    SUCCESS = "success"
+    FAILED = "failed"
+
+

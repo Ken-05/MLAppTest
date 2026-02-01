@@ -9,7 +9,7 @@ from contextlib import asynccontextmanager
 import json
 from datetime import datetime
 
-from solution.app.schemas import TransactionIn, OfferResult, MemberFeatures, OfferRequest, ResponseStatus
+from solution.app.schemas import TransactionIn, OfferResult, MemberFeatures, OfferRequest, ResponseStatus, FetchStatus, FeatureStatus, PredictStatus, OfferStatus
 from solution.app.config import settings
 from solution.app.services.member_client import MemberDataClient
 from solution.app.services.prediction_client import PredictionClient
@@ -68,6 +68,10 @@ async def process_transaction(raw: TransactionIn, request: Request, background_t
     logger = RequestLogger(app.logger if hasattr(app, "logger") else app, request_id)
     start_total = time.perf_counter()
     response_status = ResponseStatus.SUCCESS
+    fetch_status = FetchStatus.SUCCESS
+    feature_status = FeatureStatus.SUCCESS
+    predict_status = PredictStatus.SUCCESS
+    offer_status = OfferStatus.SUCCESS
 
     # Validation
     if not raw.memberId:
@@ -113,20 +117,50 @@ async def process_transaction(raw: TransactionIn, request: Request, background_t
 
     # Fetch history
     t0 = time.perf_counter()
-    history = await member_client.get_member_data(raw.memberId)
-
-    fetch_elapsed_ms = (time.perf_counter() - t0) * 1000
-    background_tasks.add_task(metrics.record_latency, "fetch_history", fetch_elapsed_ms)
+    try:
+        history = await member_client.get_member_data(raw.memberId)
+    except Exception as e:
+        fetch_status = FetchStatus.FAILED
+        history = []  # safe fallback
+        background_tasks.add_task(logger.error, "member_history_fetch_failed", status = fetch_status, memberId=raw.memberId, error=str(e))
+        background_tasks.add_task(
+            app.state.redis.lpush,
+            "dlq:member_history_failed",
+            json.dumps(build_dlq_payload("member_history", raw, None, str(e))),
+        )
+        metrics.increment("member_fetch_errors")
+    finally:
+        fetch_elapsed_ms = (time.perf_counter() - t0) * 1000
+        background_tasks.add_task(metrics.record_latency, "fetch_history", fetch_elapsed_ms)
+        if history:
+            background_tasks.add_task(logger.log, "member_history_fetch_completed", status=fetch_status, memberId=raw.memberId)
 
     # metrics.record_latency("fetch_history", (time.perf_counter() - t0) * 1000)
 
     # Feature engineering
     t1 = time.perf_counter()
-    features = FeatureEngine.compute_features(raw.dict(), history)
-
-    feature_elapsed_ms = (time.perf_counter() - t1) * 1000
-    background_tasks.add_task(metrics.record_latency, "feature_engineering", feature_elapsed_ms)
-    background_tasks.add_task(logger.log, "features_computed", features=features.dict())
+    try:
+        features = FeatureEngine.compute_features(raw.dict(), history)
+    except:
+        feature_status = FeatureStatus.FAILED
+        features = None
+        background_tasks.add_task(logger.error, "feature_engineering_failed", status=feature_status, memberId=raw.memberId, error=str(e))
+        background_tasks.add_task(
+            app.state.redis.lpush,
+            "dlq:feature_engineering_failed",
+            json.dumps(build_dlq_payload("feature_engineering", raw, history, str(e))),
+        )
+        metrics.increment("feature_engineering_errors")
+        return OfferResult(
+            memberId=raw.memberId,
+            offer=settings.DEFAULT_OFFER,
+            status=ResponseStatus.DEGRADED,
+        )
+    finally:
+        feature_elapsed_ms = (time.perf_counter() - t1) * 1000
+        background_tasks.add_task(metrics.record_latency, "feature_engineering", feature_elapsed_ms)
+        if features:
+            background_tasks.add_task(logger.log, "features_computed", status=feature_status, memberId=raw.memberId, features=features.dict())
 
     # metrics.record_latency("feature_engineering", (time.perf_counter() - t1) * 1000)
     # logger.log("features_computed", features=features.dict())
@@ -135,15 +169,12 @@ async def process_transaction(raw: TransactionIn, request: Request, background_t
     t2 = time.perf_counter()
     try:
         predictions = await prediction_client.predict(features)
-
-        predict_elapsed_ms = (time.perf_counter() - t2) * 1000
-        background_tasks.add_task(metrics.record_latency, "prediction", predict_elapsed_ms)
-        background_tasks.add_task(logger.log, "predictions_received", predictions=predictions.dict())
-
         # metrics.record_latency("prediction", (time.perf_counter() - t2) * 1000)
         # logger.log("predictions_received", predictions=predictions.dict())
     except Exception as e:
-        background_tasks.add_task(logger.error, "prediction_failed", error=str(e))
+        predictions = None
+        predict_status = PredictStatus.FAILED
+        background_tasks.add_task(logger.error, "prediction_failed", status = predict_status, memberId=raw.memberId, error=str(e))
 
         # logger.error("prediction_failed", error=str(e))
         background_tasks.add_task(
@@ -153,20 +184,21 @@ async def process_transaction(raw: TransactionIn, request: Request, background_t
         )
         metrics.increment("prediction_errors")
         return OfferResult(memberId=raw.memberId, offer=settings.DEFAULT_OFFER, status=ResponseStatus.DEGRADED)
+    finally:
+        predict_elapsed_ms = (time.perf_counter() - t2) * 1000
+        background_tasks.add_task(metrics.record_latency, "prediction", predict_elapsed_ms)
+        if predictions:
+            background_tasks.add_task(logger.log, "predictions_received", status = predict_status, memberId=raw.memberId, predictions=predictions.dict())
 
     # Offer assignment
     t3 = time.perf_counter()
     try:
         offer = await offer_client.assign_offer(predictions)
-
-        offer_elapsed_ms = (time.perf_counter() - t3) * 1000
-        background_tasks.add_task(metrics.record_latency, "offer_assignment", offer_elapsed_ms)
-        background_tasks.add_task(logger.log, "offer_assigned", offer=offer)
-
         # metrics.record_latency("offer_assignment", (time.perf_counter() - t3) * 1000)
         # logger.log("offer_assigned", offer=offer)
     except Exception as e:
-        background_tasks.add_task(logger.error, "offer_engine_failed", error=str(e))
+        offer_status = OfferStatus.FAILED
+        background_tasks.add_task(logger.error, "offer_engine_failed", status=offer_status, memberId=raw.memberId, error=str(e))
         # logger.error("offer_engine_failed", error=str(e))
         background_tasks.add_task(
             app.state.redis.lpush,
@@ -176,8 +208,13 @@ async def process_transaction(raw: TransactionIn, request: Request, background_t
         metrics.increment("offer_errors")
         offer = settings.DEFAULT_OFFER
         response_status = ResponseStatus.DEGRADED
+    finally:
+        offer_elapsed_ms = (time.perf_counter() - t3) * 1000
+        background_tasks.add_task(metrics.record_latency, "offer_assignment", offer_elapsed_ms)
+        if offer != settings.DEFAULT_OFFER:
+            background_tasks.add_task(logger.log, "offer_assigned", status=offer_status, memberId=raw.memberId, offer=offer)
 
-    # Persist member data asynchronously
+    # Persist member data asynchronously if all goes well
     background_tasks.add_task(member_client.store_member_data, raw)
 
     # Final metrics
@@ -186,5 +223,6 @@ async def process_transaction(raw: TransactionIn, request: Request, background_t
 
     # metrics.record_latency("total", (time.perf_counter() - start_total) * 1000)
     metrics.increment("requests")
+    background_tasks.add_task(logger.log, "processed_transaction", status=offer_status, memberId=raw.memberId, offer=offer)
 
     return OfferResult(memberId=raw.memberId, offer=offer, status=response_status)
