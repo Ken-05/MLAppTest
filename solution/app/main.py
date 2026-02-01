@@ -27,7 +27,7 @@ setup_logging(settings.LOG_LEVEL)
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    app.state.http = httpx.AsyncClient(timeout=settings.HTTP_TIMEOUT, limits=httpx.Limits(max_connections=settings.MAX_CONNECTIONS))
+    app.state.http = httpx.AsyncClient(timeout=httpx.Timeout(settings.HTTP_TIMEOUT), limits=httpx.Limits(max_connections=settings.MAX_CONNECTIONS))
     app.state.redis = redis.from_url(settings.REDIS_URL, decode_responses=True)
 
     # Resilience components
@@ -71,6 +71,18 @@ async def process_transaction(raw: TransactionIn, request: Request, background_t
     if not raw.memberId:
         return JSONResponse(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, content={"error": "memberId is required"})
 
+    if any([
+        raw.lastTransactionPointsBought is None,
+        raw.lastTransactionRevenueUsd is None,
+        raw.lastTransactionType is None,
+        raw.lastTransactionUtcTs is None,
+    ]):
+        # logger.warning(
+        #     "partial_transaction_data",
+        #     memberId=raw.memberId,
+        #     payload=raw.dict(),
+        # )
+        background_tasks.add_task(logger.warning, "partial_transaction_data", memberId=raw.memberId, payload=raw.dict(),)
 
     # # Idempotency
     # idempotency_key = f"seen:{raw.memberId}:{raw.lastTransactionUtcTs}"

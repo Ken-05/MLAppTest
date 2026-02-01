@@ -2,6 +2,7 @@ import pandas as pd
 import asyncio
 import httpx
 from typing import Optional
+import random
 
 API_URL = "http://localhost:5000/process-transaction"
 
@@ -16,19 +17,21 @@ async def send_row(client: httpx.AsyncClient, row: pd.Series) -> None:
     await client.post(API_URL, json=payload)
 
 
-async def run_stream(path: str, chunk_size: int = 2000, concurrency: int = 100) -> None:
-    semaphore = asyncio.Semaphore(concurrency)
+async def run_stream(path: str, chunk_size: int = 2500) -> None:
+    """Stream rows from CSV to the API in order, one at a time, in quick succession."""
 
     async with httpx.AsyncClient(timeout=None) as client:
         for chunk in pd.read_csv(path, chunksize=chunk_size):
             tasks = []
             for _, row in chunk.iterrows():
-                async def sem_task(r=row):
-                    async with semaphore:
-                        await send_row(client, r)
+                # Schedule each request as a task
+                task = asyncio.create_task(send_row(client, row))
+                tasks.append(task)
 
-                tasks.append(asyncio.create_task(sem_task()))
+                # Tiny random sleep to simulate quick succession
+                await asyncio.sleep(random.uniform(0.01, 0.05))
 
+            # Wait for all tasks in the chunk to finish before moving to the next chunk
             await asyncio.gather(*tasks)
             print(f"Processed {len(chunk)} rows")
 

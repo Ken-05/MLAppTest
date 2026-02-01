@@ -59,6 +59,21 @@ Graceful Degradation: If the member_data history fetch fails, the code is design
 
 
 
+Summary of invalid data handling strategy
+1) Reject or skip requests if memberId is missing (cannot proceed).
+2) Use defaults for optional numeric/string fields.
+3) Wrap parsing / I/O calls in try-except for resiliency.
+4) Log invalid or partial data for observability always.
+5) Allow pipeline to produce degraded output (default offer, 0 predictions) instead of crashing.
+
+This keeps the application resilient, scalable, and fast, while still following
+the requirements for logging, feature computation, and offer assignment.
+
+
+
+
+Timeouts: Added timeout=0.5 to the prediction calls. In a low-latency system, it's better to fail fast and give a default offer than to hang for 30 seconds waiting for a broken server.
+Asynchronous Queue (redis async queue): If the prediction service is down, catch the error, return a default offer (so the user isn't stuck), and put the failed task into a background loop for potential future retrying.
 
 
 

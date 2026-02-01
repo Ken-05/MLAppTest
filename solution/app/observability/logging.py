@@ -36,6 +36,9 @@ class RequestLogger:
     def log(self, message: str, **kwargs: Any) -> None: # or def info
         self.logger.info(message, extra={"extra": {"request_id": self.request_id, **kwargs}})
 
+    def warning(self, message: str, **kwargs: Any) -> None:
+        self.logger.warning(message, extra={"extra": {"request_id": self.request_id, **kwargs}})
+
     def error(self, message: str, **kwargs: Any) -> None:
         self.logger.error(message, extra={"extra": {"request_id": self.request_id, **kwargs}})
 
