@@ -9,16 +9,16 @@ from contextlib import asynccontextmanager
 import json
 from datetime import datetime
 
-from app.schemas import TransactionIn, OfferResult, OfferRequest
-from app.config import settings
-from app.services.member_client import MemberDataClient
-from app.services.prediction_client import PredictionClient
-from app.services.offer_client import OfferClient
-from app.services.feature_engine import FeatureEngine
-from app.services.idempotency import IdempotencyService
-from app.services.resilience import CircuitBreaker, ConcurrencyLimiter
-from app.observability.logging import setup_logging, generate_request_id, RequestLogger
-from app.observability.metrics import metrics
+from solution.app.schemas import TransactionIn, OfferResult, OfferRequest
+from solution.app.config import settings
+from solution.app.services.member_client import MemberDataClient
+from solution.app.services.prediction_client import PredictionClient
+from solution.app.services.offer_client import OfferClient
+from solution.app.services.feature_engine import FeatureEngine
+from solution.app.services.idempotency import IdempotencyService
+from solution.app.services.resilience import CircuitBreaker, ConcurrencyLimiter
+from solution.app.observability.logging import setup_logging, generate_request_id, RequestLogger
+from solution.app.observability.metrics import metrics
 
 
 

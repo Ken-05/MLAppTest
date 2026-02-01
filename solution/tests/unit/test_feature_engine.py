@@ -1,11 +1,28 @@
-from app.services.feature_engine import FeatureEngine
+from solution.app.services.feature_engine import FeatureEngine
+from solution.app.schemas import TransactionIn, MemberFeatures
 
 def test_feature_engine_basic():
     history = [
-        {"lastTransactionPointsBought": 100, "lastTransactionRevenueUsd": 50, "lastTransactionType": "BUY", "lastTransactionUtcTs": "2024-01-01T00:00:00Z"},
-        {"lastTransactionPointsBought": 200, "lastTransactionRevenueUsd": 100, "lastTransactionType": "GIFT", "lastTransactionUtcTs": "2024-01-02T00:00:00Z"},
+        TransactionIn(
+            lastTransactionPointsBought=100,
+            lastTransactionRevenueUsd=50,
+            lastTransactionType="BUY",
+            lastTransactionUtcTs="2024-01-01T00:00:00Z",
+        ),
+        TransactionIn(
+            lastTransactionPointsBought=200,
+            lastTransactionRevenueUsd=100,
+            lastTransactionType="GIFT",
+            lastTransactionUtcTs="2024-01-02T00:00:00Z",
+        ),
     ]
-    current = {"lastTransactionPointsBought": 300, "lastTransactionRevenueUsd": 150, "lastTransactionType": "REDEEM", "lastTransactionUtcTs": "2024-01-03T00:00:00Z"}
+
+    current = TransactionIn(
+            lastTransactionPointsBought=300,
+            lastTransactionRevenueUsd=150,
+            lastTransactionType="REDEEM",
+            lastTransactionUtcTs="2024-01-03T00:00:00Z",
+    )
 
 
     features = FeatureEngine.compute_features(current, history)

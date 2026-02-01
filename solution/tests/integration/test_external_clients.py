@@ -1,9 +1,9 @@
 import pytest
 import httpx
-from app.services.member_client import MemberDataClient
-from app.services.prediction_client import PredictionClient
-from app.services.offer_client import OfferClient
-from app.schemas import MemberFeatures, OfferRequest
+from solution.app.services.member_client import MemberDataClient
+from solution.app.services.prediction_client import PredictionClient
+from solution.app.services.offer_client import OfferClient
+from solution.app.schemas import MemberFeatures, OfferRequest
 
 
 @pytest.mark.asyncio

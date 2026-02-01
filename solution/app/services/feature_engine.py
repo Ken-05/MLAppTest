@@ -1,7 +1,7 @@
 from datetime import datetime, timezone
-from typing import List, Dict, Any
+from typing import List, Dict, Any, Optional
 import numpy as np
-from app.schemas import MemberFeatures
+from solution.app.schemas import TransactionIn, MemberFeatures, MemberData
 
 
 class FeatureEngine:
@@ -17,22 +17,27 @@ class FeatureEngine:
         return str(val).upper() if val else default
 
     @staticmethod
-    def _days_since(ts: str) -> int:
+    def _days_since(ts: Optional[str]) -> int:
+        if not ts:
+            return 0
         try:
             dt = datetime.fromisoformat(ts.replace("Z", "+00:00"))
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=timezone.utc)  # assume UTC if missing
             delta = datetime.now(timezone.utc) - dt
             return max(0, delta.days)
         except Exception:
             return 0
 
+
     @classmethod
-    def compute_features(cls, current_txn: Dict[str, Any], history: List[Dict[str, Any]]) -> MemberFeatures:
+    def compute_features(cls, current_txn: TransactionIn, history: List[MemberData]) -> MemberFeatures:
         all_txns = history + [current_txn]
         n = len(all_txns) or 1
 
-        pts = np.array([cls._safe_float(t.get("lastTransactionPointsBought")) for t in all_txns])
-        rev = np.array([cls._safe_float(t.get("lastTransactionRevenueUsd")) for t in all_txns])
-        types = np.array([cls._safe_str(t.get("lastTransactionType")) for t in all_txns])
+        pts = np.array([cls._safe_float(t.lastTransactionPointsBought) for t in all_txns])
+        rev = np.array([cls._safe_float(t.lastTransactionRevenueUsd) for t in all_txns])
+        types = np.array([cls._safe_str(t.lastTransactionType) for t in all_txns])
 
         return MemberFeatures(
             AVG_POINTS_BOUGHT=float(np.mean(pts)),
@@ -42,5 +47,5 @@ class FeatureEngine:
             PCT_BUY_TRANSACTIONS=float(np.count_nonzero(types == "BUY") / n),
             PCT_GIFT_TRANSACTIONS=float(np.count_nonzero(types == "GIFT") / n),
             PCT_REDEEM_TRANSACTIONS=float(np.count_nonzero(types == "REDEEM") / n),
-            DAYS_SINCE_LAST_TRANSACTION=cls._days_since(current_txn.get("lastTransactionUtcTs", "")),
+            DAYS_SINCE_LAST_TRANSACTION=cls._days_since(current_txn.lastTransactionUtcTs),
         )

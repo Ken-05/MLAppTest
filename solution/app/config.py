@@ -21,7 +21,7 @@ class Settings(BaseSettings):
     CB_RECOVERY_SECONDS: int = 30
 
     # Defaults
-    DEFAULT_OFFER: str = "35% Bonus"
+    DEFAULT_OFFER: str = "10% Bonus"
 
     # Logging
     LOG_LEVEL: str = "INFO"
