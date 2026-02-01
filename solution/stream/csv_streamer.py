@@ -29,7 +29,7 @@ async def run_stream(path: str, chunk_size: int = 2500) -> None:
                 tasks.append(task)
 
                 # Tiny random sleep to simulate quick succession
-                await asyncio.sleep(random.uniform(0.01, 0.05))
+                await asyncio.sleep(random.uniform(0.001, 0.05))
 
             # Wait for all tasks in the chunk to finish before moving to the next chunk
             await asyncio.gather(*tasks)

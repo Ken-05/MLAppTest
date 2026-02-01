@@ -9,7 +9,7 @@ from contextlib import asynccontextmanager
 import json
 from datetime import datetime
 
-from solution.app.schemas import TransactionIn, OfferResult, OfferRequest
+from solution.app.schemas import TransactionIn, OfferResult, MemberFeatures, OfferRequest, ResponseStatus
 from solution.app.config import settings
 from solution.app.services.member_client import MemberDataClient
 from solution.app.services.prediction_client import PredictionClient
@@ -53,11 +53,12 @@ async def health():
     except Exception:
         return Response(status_code=503)
 
-def build_dlq_payload(stage: str, raw: TransactionIn, error: str):
+def build_dlq_payload(stage: str, raw: TransactionIn, features: MemberFeatures, error: str):
     return {
         "stage": stage,
         "error": error,
         "data": raw.dict(),
+        "features": features.dict(),
         "timestamp": datetime.utcnow().isoformat() + "Z",
     }
 
@@ -66,6 +67,7 @@ async def process_transaction(raw: TransactionIn, request: Request, background_t
     request_id = generate_request_id()
     logger = RequestLogger(app.logger if hasattr(app, "logger") else app, request_id)
     start_total = time.perf_counter()
+    response_status = ResponseStatus.SUCCESS
 
     # Validation
     if not raw.memberId:
@@ -96,11 +98,11 @@ async def process_transaction(raw: TransactionIn, request: Request, background_t
     if raw.lastTransactionUtcTs:
         if await app.state.idempotency.is_duplicate(raw.memberId, raw.lastTransactionUtcTs):
             metrics.increment("duplicates")         # in-memory counter
-            return OfferResult(memberId=raw.memberId, offer="duplicate", status="duplicate")
+            return OfferResult(memberId=raw.memberId, offer="duplicate", status=ResponseStatus.DUPLICATE)
         await app.state.idempotency.mark_seen(raw.memberId, raw.lastTransactionUtcTs)
 
     member_client = MemberDataClient(
-        app.state.http, app.state.redis, app.state.cb_member, app.state.limiter
+        app.state.http, app.state.cb_member, app.state.limiter
     )
     prediction_client = PredictionClient(
         app.state.http, app.state.cb_prediction, app.state.limiter
@@ -147,10 +149,10 @@ async def process_transaction(raw: TransactionIn, request: Request, background_t
         background_tasks.add_task(
             app.state.redis.lpush,
             "dlq:prediction_failed",
-            json.dumps(build_dlq_payload("prediction", raw, str(e))),
+            json.dumps(build_dlq_payload("prediction", raw, features, str(e))),
         )
         metrics.increment("prediction_errors")
-        return OfferResult(memberId=raw.memberId, offer=settings.DEFAULT_OFFER, status="degraded")
+        return OfferResult(memberId=raw.memberId, offer=settings.DEFAULT_OFFER, status=ResponseStatus.DEGRADED)
 
     # Offer assignment
     t3 = time.perf_counter()
@@ -169,10 +171,11 @@ async def process_transaction(raw: TransactionIn, request: Request, background_t
         background_tasks.add_task(
             app.state.redis.lpush,
             "dlq:offer_failed",
-            json.dumps(build_dlq_payload("offer_assignment", raw, str(e))),
+            json.dumps(build_dlq_payload("offer_assignment", raw, features, str(e))),
         )
         metrics.increment("offer_errors")
         offer = settings.DEFAULT_OFFER
+        response_status = ResponseStatus.DEGRADED
 
     # Persist member data asynchronously
     background_tasks.add_task(member_client.store_member_data, raw)
@@ -184,4 +187,4 @@ async def process_transaction(raw: TransactionIn, request: Request, background_t
     # metrics.record_latency("total", (time.perf_counter() - start_total) * 1000)
     metrics.increment("requests")
 
-    return OfferResult(memberId=raw.memberId, offer=offer, status="success")
+    return OfferResult(memberId=raw.memberId, offer=offer, status=response_status)

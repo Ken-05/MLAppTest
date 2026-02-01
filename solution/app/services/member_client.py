@@ -1,18 +1,19 @@
 import httpx
 import json
 from typing import List
-from solution.app.schemas import MemberData
+from solution.app.schemas import MemberData, TransactionIn
 from solution.app.config import settings
 from solution.app.observability.metrics import metrics
 from solution.app.services.resilience import CircuitBreaker, ConcurrencyLimiter
 
 
 class MemberDataClient:
-    def __init__(self, client: httpx.AsyncClient, redis, breaker: CircuitBreaker, limiter: ConcurrencyLimiter):
+    def __init__(self, client: httpx.AsyncClient, breaker: CircuitBreaker, limiter: ConcurrencyLimiter):
         self.client = client
-        self.redis = redis
         self.breaker = breaker
         self.limiter = limiter
+        # self.redis = redis
+
 
     async def get_member_data(self, member_id: str) -> List[MemberData]:
         # cache_key = f"hist:{member_id}"
@@ -42,7 +43,7 @@ class MemberDataClient:
             metrics.increment("member_fetch_errors")
             raise
 
-    async def store_member_data(self, data: MemberData) -> None:
+    async def store_member_data(self, data: TransactionIn) -> None:
         if not self.breaker.allow_request():
             metrics.increment("member_store_cb_open")
             raise RuntimeError("Member service circuit breaker open")

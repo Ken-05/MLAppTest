@@ -31,3 +31,7 @@ async def test_offer_client():
         offer_client = OfferClient(client, breaker=None, limiter=None)
         offer = await offer_client.assign_offer(OfferRequest(ats_prediction=100, resp_prediction=2))
         assert offer in ["50% Discount", "35% Bonus"]
+
+
+
+# NEXT: Simulate service failures to verify the Circuit Breaker trips correctly.

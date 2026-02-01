@@ -1,5 +1,6 @@
 from pydantic import BaseModel, Field
 from typing import Optional
+from enum import Enum
 
 
 class TransactionIn(BaseModel):
@@ -36,3 +37,9 @@ class OfferResult(BaseModel):
     memberId: str
     offer: str
     status: str
+
+
+class ResponseStatus(str, Enum):
+    DEGRADED = "degraded"
+    SUCCESS = "success"
+    DUPLICATE = "duplicate"
