@@ -31,7 +31,9 @@ async def lifespan(app: FastAPI):
     app.state.redis = redis.from_url(settings.REDIS_URL, decode_responses=True, socket_timeout=settings.REDIS_TIMEOUT, socket_connect_timeout=settings.REDIS_TIMEOUT)
 
     # Resilience components
-    app.state.cb_member = CircuitBreaker(settings.CB_FAILURE_THRESHOLD, settings.CB_RECOVERY_SECONDS)
+    app.state.cb_member_get = CircuitBreaker(settings.CB_FAILURE_THRESHOLD, settings.CB_RECOVERY_SECONDS)
+    app.state.cb_member_post = CircuitBreaker(settings.CB_FAILURE_THRESHOLD, settings.CB_RECOVERY_SECONDS)
+    # app.state.cb_member = CircuitBreaker(settings.CB_FAILURE_THRESHOLD, settings.CB_RECOVERY_SECONDS)
     app.state.cb_prediction = CircuitBreaker(settings.CB_FAILURE_THRESHOLD, settings.CB_RECOVERY_SECONDS)
     app.state.cb_offer = CircuitBreaker(settings.CB_FAILURE_THRESHOLD, settings.CB_RECOVERY_SECONDS)
     app.state.limiter = ConcurrencyLimiter(settings.EXTERNAL_CONCURRENCY_LIMIT)
@@ -192,8 +194,12 @@ async def process_transaction(raw: TransactionIn, request: Request, background_t
 
 
     member_client = MemberDataClient(
-        app.state.http, app.state.cb_member, app.state.limiter
+        app.state.http, breaker_get=app.state.cb_member_get, breaker_post=app.state.cb_member_post,
+        limiter=app.state.limiter
     )
+    # member_client = MemberDataClient(
+    #     app.state.http, app.state.cb_member, app.state.limiter
+    # )
     prediction_client = PredictionClient(
         app.state.http, app.state.cb_prediction, app.state.limiter
     )
@@ -259,7 +265,9 @@ async def process_transaction(raw: TransactionIn, request: Request, background_t
     # Feature engineering
     t1 = time.perf_counter()
     try:
-        features = FeatureEngine.compute_features(raw, history)
+        # prevent event loop starvation because of synchronous numpy operations
+        features = await asyncio.to_thread(FeatureEngine.compute_features,raw, history) # offload to worker thread in thread pool
+        # features = FeatureEngine.compute_features(raw, history)
     except Exception as e:
         feature_status = FeatureStatus.FAILED
         features = None

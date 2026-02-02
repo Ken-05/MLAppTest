@@ -222,6 +222,9 @@ The orchestrator decides: logging, metrics, fallbacks, DLQ, error handling, exce
 
 
 Architectural Principle Being Applied
+Used event loop (async) on I/O bound tasks
+Used worker thread pool on CPU bound tasks
+Used background tasks for fire and forget
 Background tasks must be fire-and-forget, but never fire-and-lose.
 This pattern gives:
 Fault isolation
@@ -231,6 +234,14 @@ Clean orchestration
 
 If a safety gate fails (idempotency, payment validation, inventory check), fail closed, not open.
 
+
+metrics:
+| Property             | Result                   |
+| -------------------- | ------------------------ |
+| Memory               | Bounded                  |
+| Percentiles          | Supported                |
+| Latency overhead     | O(1) per request         |
+| Observability parity | Very close to Prometheus |
 
 What specifically happens inside the CI/CD file?
 When the code is pushed to GitHub, the .yml file triggers a sequence of "Jobs":
