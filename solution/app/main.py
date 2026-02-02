@@ -53,14 +53,15 @@ async def health():
     except Exception:
         return Response(status_code=503)
 
-def build_dlq_payload(stage: str, raw: TransactionIn, features: MemberFeatures, error: str):
+def build_dlq_payload(stage: str, raw: TransactionIn, features: MemberFeatures | None, error: str):
     return {
         "stage": stage,
         "error": error,
         "data": raw.dict(),
-        "features": features.dict(),
+        "features": features.dict() if features else None,
         "timestamp": datetime.utcnow().isoformat() + "Z",
     }
+
 
 @app.post("/process-transaction", response_model=OfferResult)
 async def process_transaction(raw: TransactionIn, request: Request, background_tasks: BackgroundTasks):
@@ -74,12 +75,47 @@ async def process_transaction(raw: TransactionIn, request: Request, background_t
     offer_status = OfferStatus.SUCCESS
     redis_timeout = settings.REDIS_TIMEOUT
 
-    async def push_to_dlq(fail_description: str, payload: str):
+    async def push_to_dlq_safe(fail_description: str, payload: str):
         try:
             await app.state.redis.lpush(fail_description, payload)
         except Exception as e:
             metrics.increment("dlq_push_failed")
-            background_tasks.add_task(logger.error, "dlq_push_failed", error=str(e), memberId=raw.memberId)
+            logger.error("dlq_push_failed", error=str(e), memberId=raw.memberId)
+
+
+    # async def push_to_dlq(fail_description: str, payload: str):
+    #     try:
+    #         await app.state.redis.lpush(fail_description, payload)
+    #     except Exception as e:
+    #         metrics.increment("dlq_push_failed")
+    #         background_tasks.add_task(
+    #             safe_background_task,
+    #             logger.error,
+    #             "dlq_push_failed",
+    #             error=str(e),
+    #             memberId=raw.memberId,
+    #             task_name="store_member_data"
+    #         )
+    #         # background_tasks.add_task(logger.error, "dlq_push_failed", error=str(e), memberId=raw.memberId)
+
+
+    async def safe_background_task(fn, *args, task_name="background_task", **kwargs):
+        try:
+            if asyncio.iscoroutinefunction(fn):
+                await fn(*args, **kwargs)
+            else:
+                fn(*args, **kwargs)
+        except Exception as e:
+            if metrics:
+                metrics.increment(f"{task_name}_failed")
+            if logger:
+                logger.error(f"{task_name}_failed", error=str(e))
+
+
+
+
+
+
 
     # Validation
     if not raw.memberId:
@@ -96,7 +132,15 @@ async def process_transaction(raw: TransactionIn, request: Request, background_t
         #     memberId=raw.memberId,
         #     payload=raw.dict(),
         # )
-        background_tasks.add_task(logger.warning, "partial_transaction_data", memberId=raw.memberId, payload=raw.dict(),)
+        background_tasks.add_task(
+            safe_background_task,
+            logger.warning,
+            "partial_transaction_data",
+            memberId=raw.memberId,
+            payload=raw.dict(),
+            task_name="logger_warning"
+        )
+        # background_tasks.add_task(logger.warning, "partial_transaction_data", memberId=raw.memberId, payload=raw.dict(),)
 
     # # Idempotency
     # idempotency_key = f"seen:{raw.memberId}:{raw.lastTransactionUtcTs}"
@@ -114,11 +158,38 @@ async def process_transaction(raw: TransactionIn, request: Request, background_t
                 return OfferResult(memberId=raw.memberId, offer="duplicate", status=ResponseStatus.DUPLICATE)
             await asyncio.wait_for(app.state.idempotency.mark_seen(raw.memberId, raw.lastTransactionUtcTs), timeout=redis_timeout)
     except asyncio.TimeoutError as e:
-            metrics.increment("idempotency_timeout")
-            background_tasks.add_task(logger.error, "idempotency_timeout", error=str(e), memberId=raw.memberId)
+        metrics.increment("idempotency_timeout")
+        background_tasks.add_task(
+            safe_background_task,
+            logger.error,
+            "idempotency_timeout",
+            error=str(e),
+            memberId=raw.memberId,
+            task_name="logger_error"
+        )
+        # background_tasks.add_task(logger.error, "idempotency_timeout", error=str(e), memberId=raw.memberId)
+        return OfferResult(
+            memberId=raw.memberId,
+            offer=settings.DEFAULT_OFFER,
+            status=ResponseStatus.DEGRADED,
+        )
     except Exception as e:
         metrics.increment("idempotency_errors")
-        background_tasks.add_task(logger.error, "idempotency_failed", error=str(e), memberId=raw.memberId)
+        background_tasks.add_task(
+            safe_background_task,
+            logger.error,
+            "idempotency_failed",
+            error=str(e),
+            memberId=raw.memberId,
+            task_name="logger_error"
+        )
+        # background_tasks.add_task(logger.error, "idempotency_failed", error=str(e), memberId=raw.memberId)
+        return OfferResult(
+            memberId=raw.memberId,
+            offer=settings.DEFAULT_OFFER,
+            status=ResponseStatus.DEGRADED,
+        )
+
 
     member_client = MemberDataClient(
         app.state.http, app.state.cb_member, app.state.limiter
@@ -137,8 +208,24 @@ async def process_transaction(raw: TransactionIn, request: Request, background_t
     except Exception as e:
         fetch_status = FetchStatus.FAILED
         history = []  # safe fallback
-        background_tasks.add_task(logger.error, "member_history_fetch_failed", status = fetch_status, memberId=raw.memberId, error=str(e))
-        background_tasks.add_task(push_to_dlq, "dlq:member_history_failed", json.dumps(build_dlq_payload("member_history", raw, None, str(e))))
+        background_tasks.add_task(
+            safe_background_task,
+            logger.error,
+            "member_history_fetch_failed",
+            status=fetch_status,
+            memberId=raw.memberId,
+            error=str(e),
+            task_name="logger_error"
+        )
+        # background_tasks.add_task(logger.error, "member_history_fetch_failed", status = fetch_status, memberId=raw.memberId, error=str(e))
+        background_tasks.add_task(
+            safe_background_task,
+            push_to_dlq_safe,
+            "dlq:member_history_failed",
+            json.dumps(build_dlq_payload("member_history", raw, None, str(e))),
+            task_name="dlq_push"
+        )
+        #background_tasks.add_task(push_to_dlq, "dlq:member_history_failed", json.dumps(build_dlq_payload("member_history", raw, None, str(e))))
 
         # background_tasks.add_task(
         #     app.state.redis.lpush,
@@ -148,21 +235,52 @@ async def process_transaction(raw: TransactionIn, request: Request, background_t
         metrics.increment("member_fetch_errors")
     finally:
         fetch_elapsed_ms = (time.perf_counter() - t0) * 1000
-        background_tasks.add_task(metrics.record_latency, "fetch_history", fetch_elapsed_ms)
+        background_tasks.add_task(
+            safe_background_task,
+            metrics.record_latency,
+            "fetch_history",
+            fetch_elapsed_ms,
+            task_name="metrics_record_latency"
+        )
+        # background_tasks.add_task(metrics.record_latency, "fetch_history", fetch_elapsed_ms)
         if history:
-            background_tasks.add_task(logger.log, "member_history_fetch_completed", status=fetch_status, memberId=raw.memberId)
+            background_tasks.add_task(
+                safe_background_task,
+                logger.log,
+                "member_history_fetch_completed",
+                status=fetch_status,
+                memberId=raw.memberId,
+                task_name="logger_log"
+            )
+            # background_tasks.add_task(logger.log, "member_history_fetch_completed", status=fetch_status, memberId=raw.memberId)
 
     # metrics.record_latency("fetch_history", (time.perf_counter() - t0) * 1000)
 
     # Feature engineering
     t1 = time.perf_counter()
     try:
-        features = FeatureEngine.compute_features(raw.dict(), history)
+        features = FeatureEngine.compute_features(raw, history)
     except Exception as e:
         feature_status = FeatureStatus.FAILED
         features = None
-        background_tasks.add_task(logger.error, "feature_engineering_failed", status=feature_status, memberId=raw.memberId, error=str(e))
-        background_tasks.add_task(push_to_dlq, "dlq:feature_engineering_failed", json.dumps(build_dlq_payload("feature_engineering", raw, history, str(e))))
+        background_tasks.add_task(
+            safe_background_task,
+            logger.error,
+            "feature_engineering_failed",
+            status=feature_status,
+            memberId=raw.memberId,
+            error=str(e),
+            task_name="logger_error"
+        )
+        # background_tasks.add_task(logger.error, "feature_engineering_failed", status=feature_status, memberId=raw.memberId, error=str(e))
+        background_tasks.add_task(
+            safe_background_task,
+            push_to_dlq_safe,
+            "dlq:feature_engineering_failed",
+            json.dumps(build_dlq_payload("feature_engineering", raw, history, str(e))),
+            task_name="dlq_push"
+        )
+        # background_tasks.add_task(push_to_dlq, "dlq:feature_engineering_failed", json.dumps(build_dlq_payload("feature_engineering", raw, history, str(e))))
 
         # background_tasks.add_task(
         #     app.state.redis.lpush,
@@ -177,9 +295,25 @@ async def process_transaction(raw: TransactionIn, request: Request, background_t
         )
     finally:
         feature_elapsed_ms = (time.perf_counter() - t1) * 1000
-        background_tasks.add_task(metrics.record_latency, "feature_engineering", feature_elapsed_ms)
+        background_tasks.add_task(
+            safe_background_task,
+            metrics.record_latency,
+            "feature_engineering",
+            feature_elapsed_ms,
+            task_name="metrics_record_latency"
+        )
+        # background_tasks.add_task(metrics.record_latency, "feature_engineering", feature_elapsed_ms)
         if features:
-            background_tasks.add_task(logger.log, "features_computed", status=feature_status, memberId=raw.memberId, features=features.dict())
+            background_tasks.add_task(
+                safe_background_task,
+                logger.log,
+                "features_computed",
+                status=feature_status,
+                memberId=raw.memberId,
+                features=features.dict(),
+                task_name="logger_log"
+            )
+            # background_tasks.add_task(logger.log, "features_computed", status=feature_status, memberId=raw.memberId, features=features.dict())
 
     # metrics.record_latency("feature_engineering", (time.perf_counter() - t1) * 1000)
     # logger.log("features_computed", features=features.dict())
@@ -193,10 +327,26 @@ async def process_transaction(raw: TransactionIn, request: Request, background_t
     except Exception as e:
         predictions = None
         predict_status = PredictStatus.FAILED
-        background_tasks.add_task(logger.error, "prediction_failed", status = predict_status, memberId=raw.memberId, error=str(e))
+        background_tasks.add_task(
+            safe_background_task,
+            logger.error,
+            "prediction_failed",
+            status = predict_status,
+            memberId=raw.memberId,
+            error=str(e),
+            task_name="logger_error"
+        )
+        # background_tasks.add_task(logger.error, "prediction_failed", status = predict_status, memberId=raw.memberId, error=str(e))
 
         # logger.error("prediction_failed", error=str(e))
-        background_tasks.add_task(push_to_dlq, "dlq:prediction_failed", json.dumps(build_dlq_payload("prediction", raw, features, str(e))))
+        background_tasks.add_task(
+            safe_background_task,
+            push_to_dlq_safe,
+            "dlq:prediction_failed",
+            json.dumps(build_dlq_payload("prediction", raw, features, str(e))),
+            task_name="dlq_push"
+        )
+        # background_tasks.add_task(push_to_dlq, "dlq:prediction_failed", json.dumps(build_dlq_payload("prediction", raw, features, str(e))))
         # background_tasks.add_task(
         #     app.state.redis.lpush,
         #     "dlq:prediction_failed",
@@ -206,9 +356,25 @@ async def process_transaction(raw: TransactionIn, request: Request, background_t
         return OfferResult(memberId=raw.memberId, offer=settings.DEFAULT_OFFER, status=ResponseStatus.DEGRADED)
     finally:
         predict_elapsed_ms = (time.perf_counter() - t2) * 1000
-        background_tasks.add_task(metrics.record_latency, "prediction", predict_elapsed_ms)
+        background_tasks.add_task(
+            safe_background_task,
+            metrics.record_latency,
+            "prediction",
+            predict_elapsed_ms,
+            task_name="metrics_record_latency"
+        )
+        # background_tasks.add_task(metrics.record_latency, "prediction", predict_elapsed_ms)
         if predictions:
-            background_tasks.add_task(logger.log, "predictions_received", status = predict_status, memberId=raw.memberId, predictions=predictions.dict())
+            background_tasks.add_task(
+                safe_background_task,
+                logger.log,
+                "predictions_received",
+                status=predict_status,
+                memberId=raw.memberId,
+                predictions=predictions.dict(),
+                task_name="logger_log"
+            )
+            # background_tasks.add_task(logger.log, "predictions_received", status = predict_status, memberId=raw.memberId, predictions=predictions.dict())
 
     # Offer assignment
     t3 = time.perf_counter()
@@ -218,9 +384,25 @@ async def process_transaction(raw: TransactionIn, request: Request, background_t
         # logger.log("offer_assigned", offer=offer)
     except Exception as e:
         offer_status = OfferStatus.FAILED
-        background_tasks.add_task(logger.error, "offer_engine_failed", status=offer_status, memberId=raw.memberId, error=str(e))
+        background_tasks.add_task(
+            safe_background_task,
+            logger.error,
+            "offer_engine_failed",
+            status=offer_status,
+            memberId=raw.memberId,
+            error=str(e),
+            task_name="logger_error"
+        )
+        # background_tasks.add_task(logger.error, "offer_engine_failed", status=offer_status, memberId=raw.memberId, error=str(e))
         # logger.error("offer_engine_failed", error=str(e))
-        background_tasks.add_task(push_to_dlq, "dlq:offer_failed", json.dumps(build_dlq_payload("offer_assignment", raw, features, str(e))))
+        background_tasks.add_task(
+            safe_background_task,
+            push_to_dlq_safe,
+            "dlq:offer_failed",
+            json.dumps(build_dlq_payload("offer_assignment", raw, features, str(e))),
+            task_name="dlq_push"
+        )
+        # background_tasks.add_task(push_to_dlq, "dlq:offer_failed", json.dumps(build_dlq_payload("offer_assignment", raw, features, str(e))))
         # background_tasks.add_task(
         #     app.state.redis.lpush,
         #     "dlq:offer_failed",
@@ -231,19 +413,57 @@ async def process_transaction(raw: TransactionIn, request: Request, background_t
         response_status = ResponseStatus.DEGRADED
     finally:
         offer_elapsed_ms = (time.perf_counter() - t3) * 1000
-        background_tasks.add_task(metrics.record_latency, "offer_assignment", offer_elapsed_ms)
+        background_tasks.add_task(
+            safe_background_task,
+            metrics.record_latency,
+            "offer_assignment",
+            offer_elapsed_ms,
+            task_name="metrics_record_latency"
+        )
+        # background_tasks.add_task(metrics.record_latency, "offer_assignment", offer_elapsed_ms)
         if offer != settings.DEFAULT_OFFER:
-            background_tasks.add_task(logger.log, "offer_assigned", status=offer_status, memberId=raw.memberId, offer=offer)
+            background_tasks.add_task(
+                safe_background_task,
+                logger.log,
+                "offer_assigned",
+                status=offer_status,
+                memberId=raw.memberId,
+                offer=offer,
+                task_name="logger_log"
+            )
+            # background_tasks.add_task(logger.log, "offer_assigned", status=offer_status, memberId=raw.memberId, offer=offer)
 
     # Persist member data asynchronously if all goes well
-    background_tasks.add_task(member_client.store_member_data, raw)
+    background_tasks.add_task(
+        safe_background_task,
+        member_client.store_member_data,
+        raw,
+        task_name="store_member_data"
+    )
+    # background_tasks.add_task(member_client.store_member_data, raw)
 
     # Final metrics
     total_elapsed_ms = (time.perf_counter() - start_total) * 1000
-    background_tasks.add_task(metrics.record_latency, "total", total_elapsed_ms)
+    background_tasks.add_task(
+        safe_background_task,
+        metrics.record_latency,
+        "total",
+        total_elapsed_ms,
+        task_name="metrics_record_latency"
+    )
+    # background_tasks.add_task(metrics.record_latency, "total", total_elapsed_ms)
 
     # metrics.record_latency("total", (time.perf_counter() - start_total) * 1000)
     metrics.increment("requests")
-    background_tasks.add_task(logger.log, "processed_transaction", status=offer_status, memberId=raw.memberId, offer=offer)
+    background_tasks.add_task(
+        safe_background_task,
+        logger.log,
+        "processed_transaction",
+        status=offer_status,
+        memberId=raw.memberId,
+        offer=offer,
+        task_name="logger_log"
+    )
+    # background_tasks.add_task(logger.log, "processed_transaction", status=offer_status, memberId=raw.memberId, offer=offer)
 
     return OfferResult(memberId=raw.memberId, offer=offer, status=response_status)

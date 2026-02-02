@@ -39,11 +39,15 @@ class FeatureEngine:
         rev = np.array([cls._safe_float(t.lastTransactionRevenueUsd) for t in all_txns])
         types = np.array([cls._safe_str(t.lastTransactionType) for t in all_txns])
 
+        # Replace any accidental NaNs with 0.0 before doing math
+        pts = np.nan_to_num(pts, nan=0.0)
+        rev = np.nan_to_num(rev, nan=0.0)
+
         return MemberFeatures(
-            AVG_POINTS_BOUGHT=float(np.mean(pts)),
-            AVG_REVENUE_USD=float(np.mean(rev)),
-            LAST_3_TRANSACTIONS_AVG_POINTS_BOUGHT=float(np.mean(pts[-3:])),
-            LAST_3_TRANSACTIONS_AVG_REVENUE_USD=float(np.mean(rev[-3:])),
+            AVG_POINTS_BOUGHT=float(np.nan_to_num(np.mean(pts), nan=0.0)),
+            AVG_REVENUE_USD=float(np.nan_to_num(np.mean(rev), nan=0.0)),
+            LAST_3_TRANSACTIONS_AVG_POINTS_BOUGHT=float(np.nan_to_num(np.mean(pts[-3:]), nan=0.0)),
+            LAST_3_TRANSACTIONS_AVG_REVENUE_USD=float(np.nan_to_num(np.mean(rev[-3:]), nan=0.0)),
             PCT_BUY_TRANSACTIONS=float(np.count_nonzero(types == "BUY") / n),
             PCT_GIFT_TRANSACTIONS=float(np.count_nonzero(types == "GIFT") / n),
             PCT_REDEEM_TRANSACTIONS=float(np.count_nonzero(types == "REDEEM") / n),

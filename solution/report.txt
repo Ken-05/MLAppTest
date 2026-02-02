@@ -229,6 +229,8 @@ Observability
 Reliability
 Clean orchestration
 
+If a safety gate fails (idempotency, payment validation, inventory check), fail closed, not open.
+
 
 What specifically happens inside the CI/CD file?
 When the code is pushed to GitHub, the .yml file triggers a sequence of "Jobs":
