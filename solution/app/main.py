@@ -1,6 +1,6 @@
 import time
 import asyncio
-from fastapi import FastAPI, Request, Response, BackgroundTasks, status
+from fastapi import FastAPI, Request, Response, BackgroundTasks, HTTPException, status
 from fastapi.responses import JSONResponse
 import httpx
 import redis.asyncio as redis
@@ -35,8 +35,6 @@ async def lifespan(app: FastAPI):
     app.state.cb_prediction = CircuitBreaker(settings.CB_FAILURE_THRESHOLD, settings.CB_RECOVERY_SECONDS)
     app.state.cb_offer = CircuitBreaker(settings.CB_FAILURE_THRESHOLD, settings.CB_RECOVERY_SECONDS)
     app.state.limiter = ConcurrencyLimiter(settings.EXTERNAL_CONCURRENCY_LIMIT)
-
-    app.state.cb_idem = CircuitBreaker(settings.CB_FAILURE_THRESHOLD, settings.CB_RECOVERY_SECONDS)
     app.state.idempotency = IdempotencyService(app.state.redis, settings.IDEMPOTENCY_TTL_SECONDS)
 
     yield
@@ -85,7 +83,7 @@ async def process_transaction(raw: TransactionIn, request: Request, background_t
 
     # Validation
     if not raw.memberId:
-        return JSONResponse(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, content={"error": "memberId is required"})
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="memberId is required")
 
     if any([
         raw.lastTransactionPointsBought is None,
@@ -160,7 +158,7 @@ async def process_transaction(raw: TransactionIn, request: Request, background_t
     t1 = time.perf_counter()
     try:
         features = FeatureEngine.compute_features(raw.dict(), history)
-    except:
+    except Exception as e:
         feature_status = FeatureStatus.FAILED
         features = None
         background_tasks.add_task(logger.error, "feature_engineering_failed", status=feature_status, memberId=raw.memberId, error=str(e))

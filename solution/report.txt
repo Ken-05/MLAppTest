@@ -221,6 +221,14 @@ The services just do their own operations for example idempotency does “Redis 
 The orchestrator decides: logging, metrics, fallbacks, DLQ, error handling, exceptions, timeouts etc.
 
 
+Architectural Principle Being Applied
+Background tasks must be fire-and-forget, but never fire-and-lose.
+This pattern gives:
+Fault isolation
+Observability
+Reliability
+Clean orchestration
+
 
 What specifically happens inside the CI/CD file?
 When the code is pushed to GitHub, the .yml file triggers a sequence of "Jobs":
