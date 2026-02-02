@@ -16,6 +16,7 @@ class Settings(BaseSettings):
     IDEMPOTENCY_TTL_SECONDS: int = 300
     MEMBER_CACHE_TTL_SECONDS: int = 300
     DLQ_KEY: str = "dlq:failed"
+    PENDING_TTL_SECONDS = 600  # 2x max background task time
 
     # Circuit breaker
     CB_FAILURE_THRESHOLD: int = 5

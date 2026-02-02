@@ -12,6 +12,7 @@ from datetime import datetime
 from solution.app.schemas import TransactionIn, OfferResult, MemberFeatures, OfferRequest, ResponseStatus, FetchStatus, FeatureStatus, PredictStatus, OfferStatus
 from solution.app.config import settings
 from solution.app.services.member_client import MemberDataClient
+from solution.app.services.pending_tracker import PendingTracker
 from solution.app.services.prediction_client import PredictionClient
 from solution.app.services.offer_client import OfferClient
 from solution.app.services.feature_engine import FeatureEngine
@@ -38,6 +39,8 @@ async def lifespan(app: FastAPI):
     app.state.cb_offer = CircuitBreaker(settings.CB_FAILURE_THRESHOLD, settings.CB_RECOVERY_SECONDS)
     app.state.limiter = ConcurrencyLimiter(settings.EXTERNAL_CONCURRENCY_LIMIT)
     app.state.idempotency = IdempotencyService(app.state.redis, settings.IDEMPOTENCY_TTL_SECONDS)
+
+    app.state.pending_tracker = PendingTracker(app.state.redis,ttl_seconds=settings.PENDING_TTL_SECONDS)
 
     yield
     await app.state.http.aclose()
@@ -114,9 +117,19 @@ async def process_transaction(raw: TransactionIn, request: Request, background_t
                 logger.error(f"{task_name}_failed", error=str(e))
 
 
+    async def store_member_data_with_tracking():
+        try:
+            await member_client.store_member_data(raw)
+            await app.state.pending_tracker.remove(raw.memberId, transaction_id)
+        except Exception as e:
+            metrics.increment("store_member_data_failed")
+            logger.error("store_member_data_failed", error=str(e), memberId=raw.memberId)
 
-
-
+            # DLQ failed background task
+            await push_to_dlq_safe(
+                "dlq:store_member_data_failed",
+                json.dumps(build_dlq_payload("store_member_data", raw, None, str(e)))
+            )
 
 
     # Validation
@@ -206,6 +219,11 @@ async def process_transaction(raw: TransactionIn, request: Request, background_t
     offer_client = OfferClient(
         app.state.http, app.state.cb_offer, app.state.limiter
     )
+
+
+    transaction_id = f"{raw.memberId}:{raw.lastTransactionUtcTs}"
+    await app.state.pending_tracker.add(raw.memberId, transaction_id, raw.dict())
+
 
     # Fetch history
     t0 = time.perf_counter()
@@ -442,12 +460,14 @@ async def process_transaction(raw: TransactionIn, request: Request, background_t
             # background_tasks.add_task(logger.log, "offer_assigned", status=offer_status, memberId=raw.memberId, offer=offer)
 
     # Persist member data asynchronously if all goes well
-    background_tasks.add_task(
-        safe_background_task,
-        member_client.store_member_data,
-        raw,
-        task_name="store_member_data"
-    )
+    background_tasks.add_task(store_member_data_with_tracking)
+
+    # background_tasks.add_task(
+    #     safe_background_task,
+    #     member_client.store_member_data,
+    #     raw,
+    #     task_name="store_member_data"
+    # )
     # background_tasks.add_task(member_client.store_member_data, raw)
 
     # Final metrics
