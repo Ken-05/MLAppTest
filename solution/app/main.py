@@ -28,13 +28,15 @@ setup_logging(settings.LOG_LEVEL)
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     app.state.http = httpx.AsyncClient(timeout=httpx.Timeout(settings.HTTP_TIMEOUT), limits=httpx.Limits(max_connections=settings.MAX_CONNECTIONS))
-    app.state.redis = redis.from_url(settings.REDIS_URL, decode_responses=True)
+    app.state.redis = redis.from_url(settings.REDIS_URL, decode_responses=True, socket_timeout=settings.REDIS_TIMEOUT, socket_connect_timeout=settings.REDIS_TIMEOUT)
 
     # Resilience components
     app.state.cb_member = CircuitBreaker(settings.CB_FAILURE_THRESHOLD, settings.CB_RECOVERY_SECONDS)
     app.state.cb_prediction = CircuitBreaker(settings.CB_FAILURE_THRESHOLD, settings.CB_RECOVERY_SECONDS)
     app.state.cb_offer = CircuitBreaker(settings.CB_FAILURE_THRESHOLD, settings.CB_RECOVERY_SECONDS)
     app.state.limiter = ConcurrencyLimiter(settings.EXTERNAL_CONCURRENCY_LIMIT)
+
+    app.state.cb_idem = CircuitBreaker(settings.CB_FAILURE_THRESHOLD, settings.CB_RECOVERY_SECONDS)
     app.state.idempotency = IdempotencyService(app.state.redis, settings.IDEMPOTENCY_TTL_SECONDS)
 
     yield
@@ -72,6 +74,14 @@ async def process_transaction(raw: TransactionIn, request: Request, background_t
     feature_status = FeatureStatus.SUCCESS
     predict_status = PredictStatus.SUCCESS
     offer_status = OfferStatus.SUCCESS
+    redis_timeout = settings.REDIS_TIMEOUT
+
+    async def push_to_dlq(fail_description: str, payload: str):
+        try:
+            await app.state.redis.lpush(fail_description, payload)
+        except Exception as e:
+            metrics.increment("dlq_push_failed")
+            background_tasks.add_task(logger.error, "dlq_push_failed", error=str(e), memberId=raw.memberId)
 
     # Validation
     if not raw.memberId:
@@ -99,11 +109,18 @@ async def process_transaction(raw: TransactionIn, request: Request, background_t
     #     await app.state.redis.setex(idempotency_key, 300, "1")
 
     # Idempotency
-    if raw.lastTransactionUtcTs:
-        if await app.state.idempotency.is_duplicate(raw.memberId, raw.lastTransactionUtcTs):
-            metrics.increment("duplicates")         # in-memory counter
-            return OfferResult(memberId=raw.memberId, offer="duplicate", status=ResponseStatus.DUPLICATE)
-        await app.state.idempotency.mark_seen(raw.memberId, raw.lastTransactionUtcTs)
+    try:
+        if raw.lastTransactionUtcTs:
+            if await asyncio.wait_for(app.state.idempotency.is_duplicate(raw.memberId, raw.lastTransactionUtcTs), timeout=redis_timeout):
+                metrics.increment("duplicates")         # in-memory counter
+                return OfferResult(memberId=raw.memberId, offer="duplicate", status=ResponseStatus.DUPLICATE)
+            await asyncio.wait_for(app.state.idempotency.mark_seen(raw.memberId, raw.lastTransactionUtcTs), timeout=redis_timeout)
+    except asyncio.TimeoutError as e:
+            metrics.increment("idempotency_timeout")
+            background_tasks.add_task(logger.error, "idempotency_timeout", error=str(e), memberId=raw.memberId)
+    except Exception as e:
+        metrics.increment("idempotency_errors")
+        background_tasks.add_task(logger.error, "idempotency_failed", error=str(e), memberId=raw.memberId)
 
     member_client = MemberDataClient(
         app.state.http, app.state.cb_member, app.state.limiter
@@ -123,11 +140,13 @@ async def process_transaction(raw: TransactionIn, request: Request, background_t
         fetch_status = FetchStatus.FAILED
         history = []  # safe fallback
         background_tasks.add_task(logger.error, "member_history_fetch_failed", status = fetch_status, memberId=raw.memberId, error=str(e))
-        background_tasks.add_task(
-            app.state.redis.lpush,
-            "dlq:member_history_failed",
-            json.dumps(build_dlq_payload("member_history", raw, None, str(e))),
-        )
+        background_tasks.add_task(push_to_dlq, "dlq:member_history_failed", json.dumps(build_dlq_payload("member_history", raw, None, str(e))))
+
+        # background_tasks.add_task(
+        #     app.state.redis.lpush,
+        #     "dlq:member_history_failed",
+        #     json.dumps(build_dlq_payload("member_history", raw, None, str(e))),
+        # )
         metrics.increment("member_fetch_errors")
     finally:
         fetch_elapsed_ms = (time.perf_counter() - t0) * 1000
@@ -145,11 +164,13 @@ async def process_transaction(raw: TransactionIn, request: Request, background_t
         feature_status = FeatureStatus.FAILED
         features = None
         background_tasks.add_task(logger.error, "feature_engineering_failed", status=feature_status, memberId=raw.memberId, error=str(e))
-        background_tasks.add_task(
-            app.state.redis.lpush,
-            "dlq:feature_engineering_failed",
-            json.dumps(build_dlq_payload("feature_engineering", raw, history, str(e))),
-        )
+        background_tasks.add_task(push_to_dlq, "dlq:feature_engineering_failed", json.dumps(build_dlq_payload("feature_engineering", raw, history, str(e))))
+
+        # background_tasks.add_task(
+        #     app.state.redis.lpush,
+        #     "dlq:feature_engineering_failed",
+        #     json.dumps(build_dlq_payload("feature_engineering", raw, history, str(e))),
+        # )
         metrics.increment("feature_engineering_errors")
         return OfferResult(
             memberId=raw.memberId,
@@ -177,11 +198,12 @@ async def process_transaction(raw: TransactionIn, request: Request, background_t
         background_tasks.add_task(logger.error, "prediction_failed", status = predict_status, memberId=raw.memberId, error=str(e))
 
         # logger.error("prediction_failed", error=str(e))
-        background_tasks.add_task(
-            app.state.redis.lpush,
-            "dlq:prediction_failed",
-            json.dumps(build_dlq_payload("prediction", raw, features, str(e))),
-        )
+        background_tasks.add_task(push_to_dlq, "dlq:prediction_failed", json.dumps(build_dlq_payload("prediction", raw, features, str(e))))
+        # background_tasks.add_task(
+        #     app.state.redis.lpush,
+        #     "dlq:prediction_failed",
+        #     json.dumps(build_dlq_payload("prediction", raw, features, str(e))),
+        # )
         metrics.increment("prediction_errors")
         return OfferResult(memberId=raw.memberId, offer=settings.DEFAULT_OFFER, status=ResponseStatus.DEGRADED)
     finally:
@@ -200,11 +222,12 @@ async def process_transaction(raw: TransactionIn, request: Request, background_t
         offer_status = OfferStatus.FAILED
         background_tasks.add_task(logger.error, "offer_engine_failed", status=offer_status, memberId=raw.memberId, error=str(e))
         # logger.error("offer_engine_failed", error=str(e))
-        background_tasks.add_task(
-            app.state.redis.lpush,
-            "dlq:offer_failed",
-            json.dumps(build_dlq_payload("offer_assignment", raw, features, str(e))),
-        )
+        background_tasks.add_task(push_to_dlq, "dlq:offer_failed", json.dumps(build_dlq_payload("offer_assignment", raw, features, str(e))))
+        # background_tasks.add_task(
+        #     app.state.redis.lpush,
+        #     "dlq:offer_failed",
+        #     json.dumps(build_dlq_payload("offer_assignment", raw, features, str(e))),
+        # )
         metrics.increment("offer_errors")
         offer = settings.DEFAULT_OFFER
         response_status = ResponseStatus.DEGRADED

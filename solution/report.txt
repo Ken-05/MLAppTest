@@ -207,6 +207,21 @@ Asynchronous Queue (redis async queue): If the prediction service is down, catch
 
 
 
+Design Pattern:
+The Services like IdempotencyService doesn’t need to know about timeouts — they just expose Redis calls.
+IdempotencyService → pure infrastructure layer → raises on failure (other services similar too)
+
+The orchestrator handles timeouts, exceptions, logging, and metrics, which is separation of concerns.
+Orchestrator → business logic layer → decides how to degrade/log/respond
+
+This keeps the whole service simple, reusable, and stateless.
+
+Separation of concerns.
+The services just do their own operations for example idempotency does “Redis operations” — it doesn’t decide what to do on errors.
+The orchestrator decides: logging, metrics, fallbacks, DLQ, error handling, exceptions, timeouts etc.
+
+
+
 What specifically happens inside the CI/CD file?
 When the code is pushed to GitHub, the .yml file triggers a sequence of "Jobs":
 Environment Setup: It builds a clean Linux environment (e.g., Ubuntu).

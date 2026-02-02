@@ -12,6 +12,7 @@ class Settings(BaseSettings):
 
     # Redis
     REDIS_URL: str = "redis://localhost:6379"
+    REDIS_TIMEOUT: float = 0.2
     IDEMPOTENCY_TTL_SECONDS: int = 300
     MEMBER_CACHE_TTL_SECONDS: int = 300
     DLQ_KEY: str = "dlq:failed"
