@@ -17,9 +17,9 @@ class MemberDataClient:
 
 
     async def get_member_data(self, member_id: str) -> List[MemberData]:
-        # cache_key = f"hist:{member_id}"
-        # cached = await self.redis.get(cache_key)
-        # if cached:
+        # not using anymore cache_key = f"hist:{member_id}"
+        # not cached = await self.redis.get(cache_key)
+        # comment out if cached:
         #     metrics.increment("member_cache_hit")
         #     return json.loads(cached)
 
