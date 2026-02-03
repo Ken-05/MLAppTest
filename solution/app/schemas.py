@@ -33,16 +33,15 @@ class OfferRequest(BaseModel):
 class OfferResponse(BaseModel):
     offer: str
 
-class OfferResult(BaseModel):
-    memberId: str
-    offer: str
-    status: str
-
-
 class ResponseStatus(str, Enum):
     DEGRADED = "degraded"
     SUCCESS = "success"
     DUPLICATE = "duplicate"
+
+class OfferResult(BaseModel):
+    memberId: str
+    offer: str
+    status: ResponseStatus
 
 class FetchStatus(str, Enum):
     SUCCESS = "success"

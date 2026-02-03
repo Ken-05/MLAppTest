@@ -5,10 +5,10 @@ from fastapi.responses import JSONResponse
 import httpx
 import redis.asyncio as redis
 from contextlib import asynccontextmanager
-
 import json
 from datetime import datetime
 
+from solution.app.observability.collector import ObservabilityCollector
 from solution.app.schemas import TransactionIn, OfferResult, MemberFeatures, OfferRequest, ResponseStatus, FetchStatus, FeatureStatus, PredictStatus, OfferStatus
 from solution.app.config import settings
 from solution.app.services.member_client import MemberDataClient
@@ -58,63 +58,12 @@ async def health():
     except Exception:
         return Response(status_code=503)
 
-def build_dlq_payload(stage: str, raw: TransactionIn, features: MemberFeatures | None, error: str):
-    return {
-        "stage": stage,
-        "error": error,
-        "data": raw.dict(),
-        "features": features.dict() if features else None,
-        "timestamp": datetime.utcnow().isoformat() + "Z",
-    }
-
 
 @app.post("/process-transaction", response_model=OfferResult)
 async def process_transaction(raw: TransactionIn, request: Request, background_tasks: BackgroundTasks):
     request_id = generate_request_id()
     logger = RequestLogger(app.logger if hasattr(app, "logger") else app, request_id)
-    start_total = time.perf_counter()
-    response_status = ResponseStatus.SUCCESS
-    fetch_status = FetchStatus.SUCCESS
-    feature_status = FeatureStatus.SUCCESS
-    predict_status = PredictStatus.SUCCESS
-    offer_status = OfferStatus.SUCCESS
-    redis_timeout = settings.REDIS_TIMEOUT
-
-    async def push_to_dlq_safe(fail_description: str, payload: str):
-        try:
-            await app.state.redis.lpush(fail_description, payload)
-        except Exception as e:
-            metrics.increment("dlq_push_failed")
-            logger.error("dlq_push_failed", error=str(e), memberId=raw.memberId)
-
-
-    # async def push_to_dlq(fail_description: str, payload: str):
-    #     try:
-    #         await app.state.redis.lpush(fail_description, payload)
-    #     except Exception as e:
-    #         metrics.increment("dlq_push_failed")
-    #         background_tasks.add_task(
-    #             safe_background_task,
-    #             logger.error,
-    #             "dlq_push_failed",
-    #             error=str(e),
-    #             memberId=raw.memberId,
-    #             task_name="store_member_data"
-    #         )
-    #         # background_tasks.add_task(logger.error, "dlq_push_failed", error=str(e), memberId=raw.memberId)
-
-
-    async def safe_background_task(fn, *args, task_name="background_task", **kwargs):
-        try:
-            if asyncio.iscoroutinefunction(fn):
-                await fn(*args, **kwargs)
-            else:
-                fn(*args, **kwargs)
-        except Exception as e:
-            if metrics:
-                metrics.increment(f"{task_name}_failed")
-            if logger:
-                logger.error(f"{task_name}_failed", error=str(e))
+    obs = ObservabilityCollector(metrics, logger, app.state.redis)
 
 
     async def store_member_data_with_tracking():
@@ -122,376 +71,104 @@ async def process_transaction(raw: TransactionIn, request: Request, background_t
             await member_client.store_member_data(raw)
             await app.state.pending_tracker.remove(raw.memberId, transaction_id)
         except Exception as e:
-            metrics.increment("store_member_data_failed")
-            logger.error("store_member_data_failed", error=str(e), memberId=raw.memberId)
+            obs.increment("store_member_data_failed")
+            obs.log_error("store_member_data_failed", memberId=raw.memberId, error=str(e))
+            obs.push_dlq("dlq:store_member_data_failed", obs.build_dlq_payload("store_member_data", raw, None, str(e)))
 
-            # DLQ failed background task
-            await push_to_dlq_safe(
-                "dlq:store_member_data_failed",
-                json.dumps(build_dlq_payload("store_member_data", raw, None, str(e)))
-            )
+
 
 
     # Validation
+    # validate memberID
     if not raw.memberId:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="memberId is required")
 
-    if any([
-        raw.lastTransactionPointsBought is None,
-        raw.lastTransactionRevenueUsd is None,
-        raw.lastTransactionType is None,
-        raw.lastTransactionUtcTs is None,
-    ]):
-        # logger.warning(
-        #     "partial_transaction_data",
-        #     memberId=raw.memberId,
-        #     payload=raw.dict(),
-        # )
-        background_tasks.add_task(
-            safe_background_task,
-            logger.warning,
-            "partial_transaction_data",
-            memberId=raw.memberId,
-            payload=raw.dict(),
-            task_name="logger_warning"
-        )
-        # background_tasks.add_task(logger.warning, "partial_transaction_data", memberId=raw.memberId, payload=raw.dict(),)
+    # Partial data warning
+    obs.warn_partial_transaction(raw)
 
-    # # Idempotency
-    # idempotency_key = f"seen:{raw.memberId}:{raw.lastTransactionUtcTs}"
-    # if raw.lastTransactionUtcTs and await app.state.redis.exists(idempotency_key):
-    #     metrics.increment("duplicates")
-    #     return OfferResult(memberId=raw.memberId, offer="duplicate", status="duplicate")
-    # if raw.lastTransactionUtcTs:
-    #     await app.state.redis.setex(idempotency_key, 300, "1")
-
-    # Idempotency
-    try:
-        if raw.lastTransactionUtcTs:
-            if await asyncio.wait_for(app.state.idempotency.is_duplicate(raw.memberId, raw.lastTransactionUtcTs), timeout=redis_timeout):
-                metrics.increment("duplicates")         # in-memory counter
-                return OfferResult(memberId=raw.memberId, offer="duplicate", status=ResponseStatus.DUPLICATE)
-            await asyncio.wait_for(app.state.idempotency.mark_seen(raw.memberId, raw.lastTransactionUtcTs), timeout=redis_timeout)
-    except asyncio.TimeoutError as e:
-        metrics.increment("idempotency_timeout")
-        background_tasks.add_task(
-            safe_background_task,
-            logger.error,
-            "idempotency_timeout",
-            error=str(e),
-            memberId=raw.memberId,
-            task_name="logger_error"
-        )
-        # background_tasks.add_task(logger.error, "idempotency_timeout", error=str(e), memberId=raw.memberId)
-        return OfferResult(
-            memberId=raw.memberId,
-            offer=settings.DEFAULT_OFFER,
-            status=ResponseStatus.DEGRADED,
-        )
-    except Exception as e:
-        metrics.increment("idempotency_errors")
-        background_tasks.add_task(
-            safe_background_task,
-            logger.error,
-            "idempotency_failed",
-            error=str(e),
-            memberId=raw.memberId,
-            task_name="logger_error"
-        )
-        # background_tasks.add_task(logger.error, "idempotency_failed", error=str(e), memberId=raw.memberId)
-        return OfferResult(
-            memberId=raw.memberId,
-            offer=settings.DEFAULT_OFFER,
-            status=ResponseStatus.DEGRADED,
-        )
+    # Idempotency check
+    idempotent = await obs.check_idempotency(app.state.idempotency, raw.memberId, raw.lastTransactionUtcTs,
+                                             settings.REDIS_TIMEOUT)
+    if idempotent is True:
+        return OfferResult(memberId=raw.memberId, offer="duplicate", status=ResponseStatus.DUPLICATE)
+    elif idempotent is None:
+        return OfferResult(memberId=raw.memberId, offer=settings.DEFAULT_OFFER, status=ResponseStatus.DEGRADED)
 
 
-    member_client = MemberDataClient(
-        app.state.http, breaker_get=app.state.cb_member_get, breaker_post=app.state.cb_member_post,
-        limiter=app.state.limiter
-    )
-    # member_client = MemberDataClient(
-    #     app.state.http, app.state.cb_member, app.state.limiter
-    # )
-    prediction_client = PredictionClient(
-        app.state.http, app.state.cb_prediction, app.state.limiter
-    )
-    offer_client = OfferClient(
-        app.state.http, app.state.cb_offer, app.state.limiter
-    )
+    # Clients
+    member_client = MemberDataClient(app.state.http, breaker_get=app.state.cb_member_get,
+                                     breaker_post=app.state.cb_member_post, limiter=app.state.limiter)
+    prediction_client = PredictionClient(app.state.http, app.state.cb_prediction, app.state.limiter)
+    offer_client = OfferClient(app.state.http, app.state.cb_offer, app.state.limiter)
 
 
+    # Add transaction to pending tracker in cache
     transaction_id = f"{raw.memberId}:{raw.lastTransactionUtcTs}"
-    await app.state.pending_tracker.add(raw.memberId, transaction_id, raw.dict())
+    try:
+        await app.state.pending_tracker.add(raw.memberId, transaction_id, raw.dict())
+    except Exception as e:
+        obs.increment("pending_tracker_add_failed")
+        obs.log_error("pending_tracker_add_failed", memberId=raw.memberId, error=str(e))
+        obs.push_dlq("dlq:pending_tracker_failed", obs.build_dlq_payload("pending_tracker", raw, None, str(e)))
 
 
     # Fetch history
-    t0 = time.perf_counter()
-    try:
-        history = await member_client.get_member_data(raw.memberId)
-    except Exception as e:
-        fetch_status = FetchStatus.FAILED
-        history = []  # safe fallback
-        background_tasks.add_task(
-            safe_background_task,
-            logger.error,
-            "member_history_fetch_failed",
-            status=fetch_status,
-            memberId=raw.memberId,
-            error=str(e),
-            task_name="logger_error"
-        )
-        # background_tasks.add_task(logger.error, "member_history_fetch_failed", status = fetch_status, memberId=raw.memberId, error=str(e))
-        background_tasks.add_task(
-            safe_background_task,
-            push_to_dlq_safe,
-            "dlq:member_history_failed",
-            json.dumps(build_dlq_payload("member_history", raw, None, str(e))),
-            task_name="dlq_push"
-        )
-        #background_tasks.add_task(push_to_dlq, "dlq:member_history_failed", json.dumps(build_dlq_payload("member_history", raw, None, str(e))))
-
-        # background_tasks.add_task(
-        #     app.state.redis.lpush,
-        #     "dlq:member_history_failed",
-        #     json.dumps(build_dlq_payload("member_history", raw, None, str(e))),
-        # )
-        metrics.increment("member_fetch_errors")
-    finally:
-        fetch_elapsed_ms = (time.perf_counter() - t0) * 1000
-        background_tasks.add_task(
-            safe_background_task,
-            metrics.record_latency,
-            "fetch_history",
-            fetch_elapsed_ms,
-            task_name="metrics_record_latency"
-        )
-        # background_tasks.add_task(metrics.record_latency, "fetch_history", fetch_elapsed_ms)
-        if history:
-            background_tasks.add_task(
-                safe_background_task,
-                logger.log,
-                "member_history_fetch_completed",
-                status=fetch_status,
-                memberId=raw.memberId,
-                task_name="logger_log"
-            )
-            # background_tasks.add_task(logger.log, "member_history_fetch_completed", status=fetch_status, memberId=raw.memberId)
-
-    # metrics.record_latency("fetch_history", (time.perf_counter() - t0) * 1000)
+    async with obs.time_stage("fetch_history"):
+        try:
+            history = await member_client.get_member_data(raw.memberId)
+            pending = await app.state.pending_tracker.get_all(raw.memberId)
+            # Merge pending transactions into history
+            if pending:
+                history += [p["payload"] for p in pending]
+                # history.sort(key=lambda x: x["lastTransactionUtcTs"])
+        except Exception as e:
+            history = [] # safe fallback
+            obs.increment("member_fetch_errors")
+            obs.log_error("member_history_fetch_failed", memberId=raw.memberId, error=str(e))
+            obs.push_dlq("dlq:member_history_failed", obs.build_dlq_payload("member_history", raw, None, str(e)))
 
     # Feature engineering
-    t1 = time.perf_counter()
-    try:
-        # prevent event loop starvation because of synchronous numpy operations
-        features = await asyncio.to_thread(FeatureEngine.compute_features,raw, history) # offload to worker thread in thread pool
-        # features = FeatureEngine.compute_features(raw, history)
-    except Exception as e:
-        feature_status = FeatureStatus.FAILED
-        features = None
-        background_tasks.add_task(
-            safe_background_task,
-            logger.error,
-            "feature_engineering_failed",
-            status=feature_status,
-            memberId=raw.memberId,
-            error=str(e),
-            task_name="logger_error"
-        )
-        # background_tasks.add_task(logger.error, "feature_engineering_failed", status=feature_status, memberId=raw.memberId, error=str(e))
-        background_tasks.add_task(
-            safe_background_task,
-            push_to_dlq_safe,
-            "dlq:feature_engineering_failed",
-            json.dumps(build_dlq_payload("feature_engineering", raw, history, str(e))),
-            task_name="dlq_push"
-        )
-        # background_tasks.add_task(push_to_dlq, "dlq:feature_engineering_failed", json.dumps(build_dlq_payload("feature_engineering", raw, history, str(e))))
+    async with obs.time_stage("feature_engineering"):
+        try:
+            # prevent event loop starvation because of synchronous numpy operations
+            features = await asyncio.to_thread(FeatureEngine.compute_features, raw, history) # offload to worker thread in thread pool
+            obs.log_info("features_computed", memberId=raw.memberId, features=features.dict())
+        except Exception as e:
+            features = None
+            obs.increment("feature_engineering_errors")
+            obs.log_error("feature_engineering_failed", memberId=raw.memberId, error=str(e))
+            obs.push_dlq("dlq:feature_engineering_failed",
+                         obs.build_dlq_payload("feature_engineering", raw, history, str(e)))
+            return OfferResult(memberId=raw.memberId, offer=settings.DEFAULT_OFFER, status=ResponseStatus.DEGRADED)
 
-        # background_tasks.add_task(
-        #     app.state.redis.lpush,
-        #     "dlq:feature_engineering_failed",
-        #     json.dumps(build_dlq_payload("feature_engineering", raw, history, str(e))),
-        # )
-        metrics.increment("feature_engineering_errors")
-        return OfferResult(
-            memberId=raw.memberId,
-            offer=settings.DEFAULT_OFFER,
-            status=ResponseStatus.DEGRADED,
-        )
-    finally:
-        feature_elapsed_ms = (time.perf_counter() - t1) * 1000
-        background_tasks.add_task(
-            safe_background_task,
-            metrics.record_latency,
-            "feature_engineering",
-            feature_elapsed_ms,
-            task_name="metrics_record_latency"
-        )
-        # background_tasks.add_task(metrics.record_latency, "feature_engineering", feature_elapsed_ms)
-        if features:
-            background_tasks.add_task(
-                safe_background_task,
-                logger.log,
-                "features_computed",
-                status=feature_status,
-                memberId=raw.memberId,
-                features=features.dict(),
-                task_name="logger_log"
-            )
-            # background_tasks.add_task(logger.log, "features_computed", status=feature_status, memberId=raw.memberId, features=features.dict())
-
-    # metrics.record_latency("feature_engineering", (time.perf_counter() - t1) * 1000)
-    # logger.log("features_computed", features=features.dict())
-
-    # Predictions (parallel)
-    t2 = time.perf_counter()
-    try:
-        predictions = await prediction_client.predict(features)
-        # metrics.record_latency("prediction", (time.perf_counter() - t2) * 1000)
-        # logger.log("predictions_received", predictions=predictions.dict())
-    except Exception as e:
-        predictions = None
-        predict_status = PredictStatus.FAILED
-        background_tasks.add_task(
-            safe_background_task,
-            logger.error,
-            "prediction_failed",
-            status = predict_status,
-            memberId=raw.memberId,
-            error=str(e),
-            task_name="logger_error"
-        )
-        # background_tasks.add_task(logger.error, "prediction_failed", status = predict_status, memberId=raw.memberId, error=str(e))
-
-        # logger.error("prediction_failed", error=str(e))
-        background_tasks.add_task(
-            safe_background_task,
-            push_to_dlq_safe,
-            "dlq:prediction_failed",
-            json.dumps(build_dlq_payload("prediction", raw, features, str(e))),
-            task_name="dlq_push"
-        )
-        # background_tasks.add_task(push_to_dlq, "dlq:prediction_failed", json.dumps(build_dlq_payload("prediction", raw, features, str(e))))
-        # background_tasks.add_task(
-        #     app.state.redis.lpush,
-        #     "dlq:prediction_failed",
-        #     json.dumps(build_dlq_payload("prediction", raw, features, str(e))),
-        # )
-        metrics.increment("prediction_errors")
-        return OfferResult(memberId=raw.memberId, offer=settings.DEFAULT_OFFER, status=ResponseStatus.DEGRADED)
-    finally:
-        predict_elapsed_ms = (time.perf_counter() - t2) * 1000
-        background_tasks.add_task(
-            safe_background_task,
-            metrics.record_latency,
-            "prediction",
-            predict_elapsed_ms,
-            task_name="metrics_record_latency"
-        )
-        # background_tasks.add_task(metrics.record_latency, "prediction", predict_elapsed_ms)
-        if predictions:
-            background_tasks.add_task(
-                safe_background_task,
-                logger.log,
-                "predictions_received",
-                status=predict_status,
-                memberId=raw.memberId,
-                predictions=predictions.dict(),
-                task_name="logger_log"
-            )
-            # background_tasks.add_task(logger.log, "predictions_received", status = predict_status, memberId=raw.memberId, predictions=predictions.dict())
+    # Predictions
+    async with obs.time_stage("prediction"):
+        try:
+            predictions = await prediction_client.predict(features)
+            obs.log_info("predictions_received", memberId=raw.memberId, predictions=predictions.dict())
+        except Exception as e:
+            predictions = None
+            obs.increment("prediction_errors")
+            obs.log_error("prediction_failed", memberId=raw.memberId, error=str(e))
+            obs.push_dlq("dlq:prediction_failed", obs.build_dlq_payload("prediction", raw, features, str(e)))
+            return OfferResult(memberId=raw.memberId, offer=settings.DEFAULT_OFFER, status=ResponseStatus.DEGRADED)
 
     # Offer assignment
-    t3 = time.perf_counter()
-    try:
-        offer = await offer_client.assign_offer(predictions)
-        # metrics.record_latency("offer_assignment", (time.perf_counter() - t3) * 1000)
-        # logger.log("offer_assigned", offer=offer)
-    except Exception as e:
-        offer_status = OfferStatus.FAILED
-        background_tasks.add_task(
-            safe_background_task,
-            logger.error,
-            "offer_engine_failed",
-            status=offer_status,
-            memberId=raw.memberId,
-            error=str(e),
-            task_name="logger_error"
-        )
-        # background_tasks.add_task(logger.error, "offer_engine_failed", status=offer_status, memberId=raw.memberId, error=str(e))
-        # logger.error("offer_engine_failed", error=str(e))
-        background_tasks.add_task(
-            safe_background_task,
-            push_to_dlq_safe,
-            "dlq:offer_failed",
-            json.dumps(build_dlq_payload("offer_assignment", raw, features, str(e))),
-            task_name="dlq_push"
-        )
-        # background_tasks.add_task(push_to_dlq, "dlq:offer_failed", json.dumps(build_dlq_payload("offer_assignment", raw, features, str(e))))
-        # background_tasks.add_task(
-        #     app.state.redis.lpush,
-        #     "dlq:offer_failed",
-        #     json.dumps(build_dlq_payload("offer_assignment", raw, features, str(e))),
-        # )
-        metrics.increment("offer_errors")
-        offer = settings.DEFAULT_OFFER
-        response_status = ResponseStatus.DEGRADED
-    finally:
-        offer_elapsed_ms = (time.perf_counter() - t3) * 1000
-        background_tasks.add_task(
-            safe_background_task,
-            metrics.record_latency,
-            "offer_assignment",
-            offer_elapsed_ms,
-            task_name="metrics_record_latency"
-        )
-        # background_tasks.add_task(metrics.record_latency, "offer_assignment", offer_elapsed_ms)
-        if offer != settings.DEFAULT_OFFER:
-            background_tasks.add_task(
-                safe_background_task,
-                logger.log,
-                "offer_assigned",
-                status=offer_status,
-                memberId=raw.memberId,
-                offer=offer,
-                task_name="logger_log"
-            )
-            # background_tasks.add_task(logger.log, "offer_assigned", status=offer_status, memberId=raw.memberId, offer=offer)
+    async with obs.time_stage("offer_assignment"):
+        try:
+            offer = await offer_client.assign_offer(predictions)
+            obs.log_info("offer_assigned", memberId=raw.memberId, offer=offer)
+        except Exception as e:
+            offer = settings.DEFAULT_OFFER
+            obs.increment("offer_errors")
+            obs.log_error("offer_engine_failed", memberId=raw.memberId, error=str(e))
+            obs.push_dlq("dlq:offer_failed", obs.build_dlq_payload("offer_assignment", raw, features, str(e)))
+
 
     # Persist member data asynchronously if all goes well
     background_tasks.add_task(store_member_data_with_tracking)
 
-    # background_tasks.add_task(
-    #     safe_background_task,
-    #     member_client.store_member_data,
-    #     raw,
-    #     task_name="store_member_data"
-    # )
-    # background_tasks.add_task(member_client.store_member_data, raw)
+    # Flush observability asynchronously
+    background_tasks.add_task(obs.flush)
 
-    # Final metrics
-    total_elapsed_ms = (time.perf_counter() - start_total) * 1000
-    background_tasks.add_task(
-        safe_background_task,
-        metrics.record_latency,
-        "total",
-        total_elapsed_ms,
-        task_name="metrics_record_latency"
-    )
-    # background_tasks.add_task(metrics.record_latency, "total", total_elapsed_ms)
-
-    # metrics.record_latency("total", (time.perf_counter() - start_total) * 1000)
-    metrics.increment("requests")
-    background_tasks.add_task(
-        safe_background_task,
-        logger.log,
-        "processed_transaction",
-        status=offer_status,
-        memberId=raw.memberId,
-        offer=offer,
-        task_name="logger_log"
-    )
-    # background_tasks.add_task(logger.log, "processed_transaction", status=offer_status, memberId=raw.memberId, offer=offer)
-
-    return OfferResult(memberId=raw.memberId, offer=offer, status=response_status)
+    return OfferResult(memberId=raw.memberId, offer=offer, status=ResponseStatus.SUCCESS)

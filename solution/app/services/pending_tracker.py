@@ -13,9 +13,9 @@ class PendingTracker:
         key = self._key(member_id)
         entry = json.dumps({"id": transaction_id, "payload": payload})
 
-        async with self.redis.pipeline(transaction=True) as pipe:
-            await pipe.rpush(key, entry)
-            await pipe.expire(key, self.ttl)
+        async with self.redis.pipeline() as pipe:
+            pipe.rpush(key, entry)
+            pipe.expire(key, self.ttl)
             await pipe.execute()
 
     async def remove(self, member_id: str, transaction_id: str):
@@ -30,11 +30,11 @@ class PendingTracker:
             if json.loads(e)["id"] != transaction_id
         ]
 
-        async with self.redis.pipeline(transaction=True) as pipe:
-            await pipe.delete(key)
+        async with self.redis.pipeline() as pipe:
+            pipe.delete(key)
             if updated:
-                await pipe.rpush(key, *updated)
-                await pipe.expire(key, self.ttl)
+                pipe.rpush(key, *updated)
+                pipe.expire(key, self.ttl)
             await pipe.execute()
 
     async def get_all(self, member_id: str):
