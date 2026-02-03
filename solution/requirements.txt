@@ -6,3 +6,9 @@ redis
 numpy
 pandas
 pytest
+
+uvloop
+httptools
+hiredis
+pytest-asyncio
+locust

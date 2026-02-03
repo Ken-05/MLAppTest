@@ -1,55 +1,24 @@
 FROM python:3.11-slim
 LABEL authors="kenny"
 
+# Install build essentials for uvloop (C-extensions)
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    build-essential \
+    && rm -rf /var/lib/apt/lists/*
+
 WORKDIR /app
 
+## Optimize Python for production
+#ENV PYTHONDONTWRITEBYTECODE=1 \
+#    PYTHONUNBUFFERED=1 \
+#    PYTHONOPTIMIZE=1
 
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
-
 COPY . .
 
+# Run with uvloop and httptools for max performance
+# We use 1 worker per core or a fixed number to keep the loop hot
+CMD ["uvicorn", "solution.app.main:app", "--host", "0.0.0.0", "--port", "5000", "--loop", "uvloop", "--http", "httptools", "--workers", "2"]
 
-CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "5000"]
-
-
-#version: '3.8'
-#
-#services:
-#  # The "Brain" - FastAPI Orchestrator
-#  orchestrator:
-#    build: .
-#    ports:
-#      - "5000:5000"
-#    environment:
-#      - MEMBER_DATA_URL=http://member_data:8000
-#      - PREDICTION_URL=http://prediction:8001
-#      - OFFER_URL=http://offer:8002
-#    depends_on:
-#      - member_data
-#      - prediction
-#      - offer
-#
-#
-#  # The Mock External Apps (assuming they are in 'applications' folder)
-#  member_data:
-#    build:
-#      context: .
-#      dockerfile: ./applications/Dockerfile.member_data
-#    ports:
-#      - "8000:8000"
-#
-#  prediction:
-#    build:
-#      context: .
-#      dockerfile: ./applications/Dockerfile.prediction
-#    ports:
-#      - "8001:8001"
-#
-#  offer:
-#    build:
-#      context: .
-#      dockerfile: ./applications/Dockerfile.offer
-#    ports:
-#      - "8002:8002"

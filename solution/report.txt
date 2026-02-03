@@ -286,3 +286,33 @@ each request is self-contained and safe to retry. However, it maintains operatio
 
  Stateless in behaviour, stateful in operations.
 
+
+
+
+
+
+
+
+
+
+ my-project/                 <-- [ROOT DIRECTORY]
+├── docker-compose.yaml      <-- Coordinate all services here
+├── Dockerfile               <-- Recipe for the Orchestrator
+├── requirements.txt         <-- Python dependencies
+├── .env                     <-- Environment variables (URLs, Redis creds)
+├── .github/
+│   └── workflows/
+│       └── cicd.yaml        <-- The CI/CD automation logic
+├── solution/                <-- Your application source code
+│   └── app/
+│       ├── main.py
+│       └── ...
+├── scripts/                 <-- CI/CD Gatekeeper scripts
+│   ├── run_mocks.py
+│   ├── check_sla.py
+│   └── analyze_performance.py
+└── tests/                   <-- Your comprehensive test suite
+    ├── unit/
+    ├── integration/
+    └── e2e/
+

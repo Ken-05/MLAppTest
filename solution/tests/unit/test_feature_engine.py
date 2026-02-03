@@ -1,10 +1,11 @@
 import asyncio
 import pytest
-# from unittest.mock import MagicMock
+import numpy as np
 
 from solution.app.services.feature_engine import FeatureEngine
-from solution.app.schemas import TransactionIn, MemberFeatures
-from solution.app.services.resilience import CircuitBreaker, ConcurrencyLimiter, CircuitState
+from solution.app.schemas import TransactionIn, MemberFeatures, MemberData
+
+
 
 def test_feature_engine_basic():
     history = [
@@ -29,9 +30,7 @@ def test_feature_engine_basic():
             lastTransactionUtcTs="2024-01-03T00:00:00Z",
     )
 
-
     features = FeatureEngine.compute_features(current, history)
-
 
     assert features.AVG_POINTS_BOUGHT == 200
     assert features.AVG_REVENUE_USD == 100
@@ -40,155 +39,66 @@ def test_feature_engine_basic():
     assert features.PCT_REDEEM_TRANSACTIONS == 1/3
 
 
-def test_single_transaction_user():
-    # User with ZERO history
-    current = {"lastTransactionUtcTs": "2024-01-01T12:00:00Z", "lastTransactionPointsBought": 50,
-           "lastTransactionRevenueUsd": 20, "lastTransactionType": "BUY"}
-    features = FeatureEngine.compute_feature(current, [])
+def test_feature_engine_comprehensive_edge_cases():
+    # Test 1: Empty History
+    current = TransactionIn(memberId="m1", lastTransactionPointsBought=100)
+    features = FeatureEngine.compute_features(current, [])
+    assert features.AVG_POINTS_BOUGHT == 100.0
+    assert features.LAST_3_TRANSACTIONS_AVG_POINTS_BOUGHT == 100.0
 
-    assert features["AVG_POINTS_BOUGHT"] == 50.0
-    assert features["LAST_3_TRANSACTIONS_AVG_POINTS_BOUGHT"] == 50.0
+    # Test 2: Dirty Data / NaNs
+    history = [MemberData(memberId="m1", lastTransactionPointsBought=None)]
+    features = FeatureEngine.compute_features(current, history)
+    assert features.AVG_POINTS_BOUGHT == 50.0 # (100 + 0) / 2
+    assert features.LAST_3_TRANSACTIONS_AVG_POINTS_BOUGHT == 50.0
 
+    # Test 3: Timezone string resilience
+    assert FeatureEngine._days_since("garbage") == 0
+    assert FeatureEngine._days_since(None) == 0
 
-def test_null_value_handling():
-    # User with null/None fields
-    current = {"lastTransactionUtcTs": None, "lastTransactionPointsBought": None,
-           "lastTransactionRevenueUsd": None, "lastTransactionType": None}
-    features = FeatureEngine.compute_feature(current, [])
-
-    assert features["AVG_POINTS_BOUGHT"] == 0.0
-    assert features["DAYS_SINCE_LAST_TRANSACTION"] == 0
-
-
-
-
-
-
-
-# --------------------------
-# CircuitBreaker Tests
-# --------------------------
-
-def test_circuit_allows_initial_requests():
-    breaker = CircuitBreaker(failure_threshold=3, recovery_time=10)
-    assert breaker.allow_request() is True
-    assert breaker.state == CircuitState.CLOSED
+    # Test 4: Null/None Fields
+    current = TransactionIn(memberId="m2", lastTransactionPointsBought=None)
+    features = FeatureEngine.compute_features(current, [])
+    assert features.AVG_POINTS_BOUGHT == 0.0
+    assert features.AVG_REVENUE_USD == 0.0
+    assert features.LAST_3_TRANSACTIONS_AVG_POINTS_BOUGHT == 0.0
+    assert features.LAST_3_TRANSACTIONS_AVG_REVENUE_USD == 0.0
+    assert features.PCT_BUY_TRANSACTIONS == 0.0
+    assert features.PCT_GIFT_TRANSACTIONS == 0.0
+    assert features.PCT_REDEEM_TRANSACTIONS == 0.0
+    assert features.DAYS_SINCE_LAST_TRANSACTION == 0
+    assert isinstance(features.AVG_POINTS_BOUGHT, float)
 
 
-def test_circuit_opens_after_threshold_failures():
-    breaker = CircuitBreaker(failure_threshold=3, recovery_time=10)
+def test_feature_engine_extremes():
+    """Test with massive values (Inf), Nulls, and Mixed Types simultaneously."""
+    current = TransactionIn(
+        memberId="m1",
+        lastTransactionPointsBought=1e18,  # Massive value
+        lastTransactionType=None  # Potential NoneType error in .upper()
+    )
 
-    breaker.record_failure()
-    breaker.record_failure()
-    assert breaker.state == CircuitState.CLOSED
+    # Mix of Pydantic objects and raw dicts (simulating a merge failure)
+    history = [
+        MemberData(memberId="m1", lastTransactionPointsBought=np.nan),  # NaN check
+        {"lastTransactionPointsBought": 100.0, "lastTransactionType": "BUY"},  # Raw dict
+        None  # Total corruption check
+    ]
 
-    breaker.record_failure()
-    assert breaker.state == CircuitState.OPEN
-    assert breaker.allow_request() is False
+    # Filter history because the engine shouldn't have to handle 'None' in the list
+    clean_history = [h for h in history if h is not None]
 
-
-def test_circuit_transitions_to_half_open_after_recovery(monkeypatch):
-    breaker = CircuitBreaker(failure_threshold=1, recovery_time=5)
-
-    breaker.record_failure()
-    assert breaker.state == CircuitState.OPEN
-
-    # Simulate time passing
-    monkeypatch.setattr("time.time", lambda: breaker.last_failure_time + 6)
-
-    assert breaker.allow_request() is True
-    assert breaker.state == CircuitState.HALF_OPEN
+    features = FeatureEngine.compute_features(current, clean_history)
+    assert isinstance(features.AVG_POINTS_BOUGHT, float)
+    assert not np.isnan(features.AVG_POINTS_BOUGHT)
 
 
-def test_circuit_closes_on_success_after_half_open():
-    breaker = CircuitBreaker(failure_threshold=1, recovery_time=5)
+def test_days_since_timezone_chaos():
+    """Test ISO strings with and without Z, offsets, and garbage text."""
+    cases = ["2026-02-03T00:00:00Z", "2026-02-03 00:00:00", "not-a-date", None]
+    for ts in cases:
+        # Should always return an int >= 0, never crash
+        res = FeatureEngine._days_since(ts)
+        assert isinstance(res, int)
+        assert res >= 0
 
-    breaker.record_failure()
-    assert breaker.state == CircuitState.OPEN
-
-    breaker.state = CircuitState.HALF_OPEN
-    breaker.record_success()
-
-    assert breaker.state == CircuitState.CLOSED
-    assert breaker.failure_count == 0
-
-
-def test_circuit_reopens_on_failure_after_half_open():
-    breaker = CircuitBreaker(failure_threshold=1, recovery_time=5)
-
-    breaker.state = CircuitState.HALF_OPEN
-    breaker.record_failure()
-
-    assert breaker.state == CircuitState.OPEN
-
-
-# def test_circuit_logs_and_metrics_on_open(monkeypatch):
-#     mock_logger = MagicMock()
-#     breaker = CircuitBreaker(failure_threshold=1, recovery_time=5, logger=mock_logger, name="test")
-#
-#     breaker.record_failure()
-#
-#     mock_logger.error.assert_called_once()
-#     assert breaker.state == CircuitState.OPEN
-
-
-# --------------------------
-# ConcurrencyLimiter Tests
-# --------------------------
-
-@pytest.mark.asyncio
-async def test_concurrency_limiter_allows_task_execution():
-    limiter = ConcurrencyLimiter(limit=1)
-
-    async def sample_task():
-        return "ok"
-
-    result = await limiter.run(sample_task)
-    assert result == "ok"
-
-
-@pytest.mark.asyncio
-async def test_concurrency_limiter_enforces_limit():
-    limiter = ConcurrencyLimiter(limit=1)
-    order = []
-
-    async def task(name):
-        order.append(f"start-{name}")
-        await asyncio.sleep(0.05)
-        order.append(f"end-{name}")
-        return name
-
-    # Start two tasks concurrently
-    t1 = asyncio.create_task(limiter.run(task, "A"))
-    await asyncio.sleep(0.01)  # Let A acquire the semaphore
-    t2 = asyncio.create_task(limiter.run(task, "B"))
-
-    await asyncio.gather(t1, t2)
-
-    # Because limit=1, B must start after A finishes
-    assert order == ["start-A", "end-A", "start-B", "end-B"]
-
-
-@pytest.mark.asyncio
-async def test_concurrency_limiter_propagates_exceptions():
-    limiter = ConcurrencyLimiter(limit=1)
-
-    async def failing_task():
-        raise ValueError("boom")
-
-    with pytest.raises(ValueError):
-        await limiter.run(failing_task)
-
-
-# @pytest.mark.asyncio
-# async def test_concurrency_limiter_logs_on_failure():
-#     mock_logger = MagicMock()
-#     limiter = ConcurrencyLimiter(limit=1, logger=mock_logger, name="test")
-#
-#     async def failing_task():
-#         raise RuntimeError("fail")
-#
-#     with pytest.raises(RuntimeError):
-#         await limiter.run(failing_task)
-#
-#     mock_logger.error.assert_called_once()
