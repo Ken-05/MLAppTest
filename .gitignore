@@ -1,0 +1,22 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+env/
+build/
+dist/
+
+# Logs & Metrics
+*.log
+performance.json
+metrics_snapshot.json
+
+# Environment & Secrets
+.env
+.env.*
+! .env.example
+
+# Docker & OS
+.docker/
+.DS_Store
