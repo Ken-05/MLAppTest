@@ -15,14 +15,16 @@ class CircuitBreaker:
         self.failure_count = 0
         self.state = CircuitState.CLOSED  # closed, open, half_open
         self.last_failure_time = 0.0
+        self._lock = asyncio.Lock()  # protects half-open transition
 
-    def allow_request(self) -> bool:
-        if self.state == CircuitState.OPEN:
-            if time.time() - self.last_failure_time >= self.recovery_time:
-                self.state = CircuitState.HALF_OPEN
-                return True
-            return False
-        return True
+    async def allow_request(self) -> bool:
+        async with self._lock:
+            if self.state == CircuitState.OPEN:
+                if time.time() - self.last_failure_time >= self.recovery_time:
+                    self.state = CircuitState.HALF_OPEN
+                    return True
+                return False
+            return True
 
     def record_success(self) -> None:
         self.failure_count = 0

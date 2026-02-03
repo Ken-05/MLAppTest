@@ -13,7 +13,7 @@ class OfferClient:
         self.limiter = limiter
 
     async def assign_offer(self, predictions: OfferRequest) -> str:
-        if not self.breaker.allow_request():
+        if not await self.breaker.allow_request():
             metrics.increment("offer_cb_open")
             raise RuntimeError("Offer circuit breaker open")
 

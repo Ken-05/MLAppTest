@@ -23,7 +23,7 @@ class MemberDataClient:
         #     metrics.increment("member_cache_hit")
         #     return json.loads(cached)
 
-        if not self.breaker_get.allow_request():
+        if not await self.breaker_get.allow_request():
             metrics.increment("member_cb_open")
             raise RuntimeError("Member service circuit breaker for get is open")
 
@@ -45,7 +45,7 @@ class MemberDataClient:
             raise
 
     async def store_member_data(self, data: TransactionIn) -> None:
-        if not self.breaker_post.allow_request():
+        if not await self.breaker_post.allow_request():
             metrics.increment("member_store_cb_open")
             raise RuntimeError("Member service circuit breaker for store is open")
 

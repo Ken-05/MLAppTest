@@ -122,10 +122,11 @@ async def process_transaction(raw: TransactionIn, request: Request, background_t
                 history += [p["payload"] for p in pending]
                 # history.sort(key=lambda x: x["lastTransactionUtcTs"])
         except Exception as e:
-            history = [] # safe fallback
+            history = []
             obs.increment("member_fetch_errors")
             obs.log_error("member_history_fetch_failed", memberId=raw.memberId, error=str(e))
             obs.push_dlq("dlq:member_history_failed", obs.build_dlq_payload("member_history", raw, None, str(e)))
+            return OfferResult(memberId=raw.memberId, offer=settings.DEFAULT_OFFER, status=ResponseStatus.DEGRADED)
 
     # Feature engineering
     async with obs.time_stage("feature_engineering"):

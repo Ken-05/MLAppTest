@@ -14,7 +14,7 @@ class PredictionClient:
         self.limiter = limiter
 
     async def predict(self, features: MemberFeatures) -> OfferRequest:
-        if not self.breaker.allow_request():
+        if not await self.breaker.allow_request():
             metrics.increment("prediction_cb_open")
             raise RuntimeError("Prediction circuit breaker open")
 
