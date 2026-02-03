@@ -20,6 +20,11 @@ from solution.app.services.idempotency import IdempotencyService
 from solution.app.services.resilience import CircuitBreaker, ConcurrencyLimiter
 from solution.app.observability.logging import setup_logging, generate_request_id, RequestLogger
 from solution.app.observability.metrics import metrics
+from solution.app.helpers import (
+    validation, idempotency_helper, history_helper,
+    features_helper, prediction_helper, offer_helper,
+    persistence_helper
+)
 
 
 
@@ -34,7 +39,6 @@ async def lifespan(app: FastAPI):
     # Resilience components
     app.state.cb_member_get = CircuitBreaker(settings.CB_FAILURE_THRESHOLD, settings.CB_RECOVERY_SECONDS)
     app.state.cb_member_post = CircuitBreaker(settings.CB_FAILURE_THRESHOLD, settings.CB_RECOVERY_SECONDS)
-    # app.state.cb_member = CircuitBreaker(settings.CB_FAILURE_THRESHOLD, settings.CB_RECOVERY_SECONDS)
     app.state.cb_prediction = CircuitBreaker(settings.CB_FAILURE_THRESHOLD, settings.CB_RECOVERY_SECONDS)
     app.state.cb_offer = CircuitBreaker(settings.CB_FAILURE_THRESHOLD, settings.CB_RECOVERY_SECONDS)
     app.state.limiter = ConcurrencyLimiter(settings.EXTERNAL_CONCURRENCY_LIMIT)
@@ -61,39 +65,18 @@ async def health():
 
 @app.post("/process-transaction", response_model=OfferResult)
 async def process_transaction(raw: TransactionIn, request: Request, background_tasks: BackgroundTasks):
-    request_id = generate_request_id()
-    logger = RequestLogger(app.logger if hasattr(app, "logger") else app, request_id)
+    logger = RequestLogger(app.logger if hasattr(app, "logger") else app, generate_request_id())
     obs = ObservabilityCollector(metrics, logger, app.state.redis)
 
-
-    async def store_member_data_with_tracking():
-        try:
-            await member_client.store_member_data(raw)
-            await app.state.pending_tracker.remove(raw.memberId, transaction_id)
-        except Exception as e:
-            obs.increment("store_member_data_failed")
-            obs.log_error("store_member_data_failed", memberId=raw.memberId, error=str(e))
-            obs.push_dlq("dlq:store_member_data_failed", obs.build_dlq_payload("store_member_data", raw, None, str(e)))
-
-
-
-
     # Validation
-    # validate memberID
-    if not raw.memberId:
-        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="memberId is required")
-
-    # Partial data warning
-    obs.warn_partial_transaction(raw)
+    validation.validate_transaction(raw, obs)
 
     # Idempotency check
-    idempotent = await obs.check_idempotency(app.state.idempotency, raw.memberId, raw.lastTransactionUtcTs,
-                                             settings.REDIS_TIMEOUT)
-    if idempotent is True:
-        return OfferResult(memberId=raw.memberId, offer="duplicate", status=ResponseStatus.DUPLICATE)
-    elif idempotent is None:
-        return OfferResult(memberId=raw.memberId, offer=settings.DEFAULT_OFFER, status=ResponseStatus.DEGRADED)
-
+    idempotency_status = await idempotency_helper.check_idempotency(raw, obs, app.state.idempotency)
+    if idempotency_status in (ResponseStatus.DUPLICATE, ResponseStatus.DEGRADED):
+        return OfferResult(memberId=raw.memberId,
+                           offer="duplicate" if idempotency_status == ResponseStatus.DUPLICATE else settings.DEFAULT_OFFER,
+                           status=idempotency_status)
 
     # Clients
     member_client = MemberDataClient(app.state.http, breaker_get=app.state.cb_member_get,
@@ -102,74 +85,35 @@ async def process_transaction(raw: TransactionIn, request: Request, background_t
     offer_client = OfferClient(app.state.http, app.state.cb_offer, app.state.limiter)
 
 
-    # Add transaction to pending tracker in cache
-    transaction_id = f"{raw.memberId}:{raw.lastTransactionUtcTs}"
-    try:
-        await app.state.pending_tracker.add(raw.memberId, transaction_id, raw.dict())
-    except Exception as e:
-        obs.increment("pending_tracker_add_failed")
-        obs.log_error("pending_tracker_add_failed", memberId=raw.memberId, error=str(e))
-        obs.push_dlq("dlq:pending_tracker_failed", obs.build_dlq_payload("pending_tracker", raw, None, str(e)))
-
-
     # Fetch history
-    async with obs.time_stage("fetch_history"):
-        try:
-            history = await member_client.get_member_data(raw.memberId)
-            pending = await app.state.pending_tracker.get_all(raw.memberId)
-            # Merge pending transactions into history
-            if pending:
-                history += [p["payload"] for p in pending]
-                # history.sort(key=lambda x: x["lastTransactionUtcTs"])
-        except Exception as e:
-            history = []
-            obs.increment("member_fetch_errors")
-            obs.log_error("member_history_fetch_failed", memberId=raw.memberId, error=str(e))
-            obs.push_dlq("dlq:member_history_failed", obs.build_dlq_payload("member_history", raw, None, str(e)))
-            return OfferResult(memberId=raw.memberId, offer=settings.DEFAULT_OFFER, status=ResponseStatus.DEGRADED)
+    history = await history_helper.fetch_member_history(raw, member_client, app.state.pending_tracker, obs)
+    if history is None:
+        return OfferResult(memberId=raw.memberId, offer=settings.DEFAULT_OFFER, status=ResponseStatus.DEGRADED)
 
     # Feature engineering
-    async with obs.time_stage("feature_engineering"):
-        try:
-            # prevent event loop starvation because of synchronous numpy operations
-            features = await asyncio.to_thread(FeatureEngine.compute_features, raw, history) # offload to worker thread in thread pool
-            obs.log_info("features_computed", memberId=raw.memberId, features=features.dict())
-        except Exception as e:
-            features = None
-            obs.increment("feature_engineering_errors")
-            obs.log_error("feature_engineering_failed", memberId=raw.memberId, error=str(e))
-            obs.push_dlq("dlq:feature_engineering_failed",
-                         obs.build_dlq_payload("feature_engineering", raw, history, str(e)))
-            return OfferResult(memberId=raw.memberId, offer=settings.DEFAULT_OFFER, status=ResponseStatus.DEGRADED)
+    features = await features_helper.compute_features(raw, history, obs)
+    if features is None:
+        return OfferResult(memberId=raw.memberId, offer=settings.DEFAULT_OFFER, status=ResponseStatus.DEGRADED)
+
+    # Add transaction to pending tracker in cache
+    await persistence_helper.cache_member_data_pending(raw, app.state.pending_tracker, obs)
 
     # Predictions
-    async with obs.time_stage("prediction"):
-        try:
-            predictions = await prediction_client.predict(features)
-            obs.log_info("predictions_received", memberId=raw.memberId, predictions=predictions.dict())
-        except Exception as e:
-            predictions = None
-            obs.increment("prediction_errors")
-            obs.log_error("prediction_failed", memberId=raw.memberId, error=str(e))
-            obs.push_dlq("dlq:prediction_failed", obs.build_dlq_payload("prediction", raw, features, str(e)))
-            return OfferResult(memberId=raw.memberId, offer=settings.DEFAULT_OFFER, status=ResponseStatus.DEGRADED)
+    predictions = await prediction_helper.predict_for_member(raw, features, prediction_client, obs)
+    if predictions is None:
+        return OfferResult(memberId=raw.memberId, offer=settings.DEFAULT_OFFER, status=ResponseStatus.DEGRADED)
 
     # Offer assignment
-    async with obs.time_stage("offer_assignment"):
-        try:
-            offer = await offer_client.assign_offer(predictions)
-            obs.log_info("offer_assigned", memberId=raw.memberId, offer=offer)
-        except Exception as e:
-            offer = settings.DEFAULT_OFFER
-            obs.increment("offer_errors")
-            obs.log_error("offer_engine_failed", memberId=raw.memberId, error=str(e))
-            obs.push_dlq("dlq:offer_failed", obs.build_dlq_payload("offer_assignment", raw, features, str(e)))
-
+    offer = await offer_helper.assign_offer(raw, features, predictions, offer_client, obs)
 
     # Persist member data asynchronously if all goes well
-    background_tasks.add_task(store_member_data_with_tracking)
+    background_tasks.add_task(persistence_helper.store_member_data_with_tracking, raw, member_client,
+                              app.state.pending_tracker, obs)
 
     # Flush observability asynchronously
     background_tasks.add_task(obs.flush)
 
     return OfferResult(memberId=raw.memberId, offer=offer, status=ResponseStatus.SUCCESS)
+
+
+
