@@ -1,5 +1,5 @@
 # solution/app/helpers/history_helper.py
-from solution.app.schemas import TransactionIn
+from solution.app.schemas import TransactionIn, MemberData
 from solution.app.services.member_client import MemberDataClient
 from solution.app.observability.collector import ObservabilityCollector
 
@@ -11,6 +11,7 @@ async def fetch_member_history(raw: TransactionIn, member_client: MemberDataClie
             pending = await pending_tracker.get_all(raw.memberId)
             # Merge pending transactions into history
             if pending:
+                history += [MemberData(**p["payload"]) for p in pending]
                 history += [p["payload"] for p in pending]
                 # history.sort(key=lambda x: x["lastTransactionUtcTs"])
             return history
