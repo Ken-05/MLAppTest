@@ -263,5 +263,26 @@ the code is "Pushed".
 
 
 
+The application is still logically stateless.
+Although it is operationally stateful
 
+The service is stateless because:
+Each request contains all the information needed to process it.
+No request depends on in-memory data from previous requests.
+The service can be restarted and still process requests correctly.
+
+States Maintained: operational state not request/session state
+| Component       | State Type                  | Why It’s OK                          |
+| --------------- | --------------------------- | ------------------------------------ |
+| Circuit breaker | In-memory operational state | Improves resilience, not correctness |
+| Flush registry  | In-memory tracking          | Ensures logs/metrics aren’t lost     |
+| Redis           | External durable state      | Designed for this                    |
+| Pending tracker | External consistency layer  | Explicit business state              |
+
+The service is stateless from an API and correctness perspective —
+each request is self-contained and safe to retry. However, it maintains operational state
+(circuit breakers, flush tracking, Redis caches) to improve reliability, observability, and
+ performance, which is standard in production-grade systems.
+
+ Stateless in behaviour, stateful in operations.
 

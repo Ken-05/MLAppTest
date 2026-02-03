@@ -43,10 +43,15 @@ async def lifespan(app: FastAPI):
     app.state.cb_offer = CircuitBreaker(settings.CB_FAILURE_THRESHOLD, settings.CB_RECOVERY_SECONDS)
     app.state.limiter = ConcurrencyLimiter(settings.EXTERNAL_CONCURRENCY_LIMIT)
     app.state.idempotency = IdempotencyService(app.state.redis, settings.IDEMPOTENCY_TTL_SECONDS)
-
     app.state.pending_tracker = PendingTracker(app.state.redis,ttl_seconds=settings.PENDING_TTL_SECONDS)
 
+    # Global flush registry for per-request collectors
+    app.state.flush_registry = set()
+
     yield
+    # Drain all in-flight observability flushes + DLQ pushes
+    if app.state.flush_registry:
+        await asyncio.gather(*app.state.flush_registry, return_exceptions=True)
     await app.state.http.aclose()
     await app.state.redis.close()
 
@@ -63,10 +68,16 @@ async def health():
         return Response(status_code=503)
 
 
+@app.get("/metrics")
+async def get_metrics():
+    # Exposes the snapshot from Metrics class
+    return metrics.snapshot()
+
+
 @app.post("/process-transaction", response_model=OfferResult)
 async def process_transaction(raw: TransactionIn, request: Request, background_tasks: BackgroundTasks):
     logger = RequestLogger(app.logger if hasattr(app, "logger") else app, generate_request_id())
-    obs = ObservabilityCollector(metrics, logger, app.state.redis)
+    obs = ObservabilityCollector(metrics, logger, app.state.redis, app.state.flush_registry)
 
     # Validation
     validation.validate_transaction(raw, obs)

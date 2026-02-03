@@ -3,17 +3,23 @@ import asyncio
 import json
 from datetime import datetime
 from typing import Any, Dict, List, Optional
+from contextlib import asynccontextmanager
+
 
 class ObservabilityCollector:
-    def __init__(self, metrics, logger, redis):
+    def __init__(self, metrics, logger, redis, flush_registry: set):
         self.metrics = metrics
         self.logger = logger
         self.redis = redis
+        self.flush_registry = flush_registry
 
         # Staging events before flushing
         self.metric_events: List[tuple] = []
         self.log_events: List[tuple] = []
         self.dlq_events: List[tuple] = []
+
+        ## Track in-flight background tasks
+        #self._pending_tasks: set[asyncio.Task] = set()
 
     # ---------------- Metrics ----------------
     def record_latency(self, name: str, value_ms: float):
@@ -78,8 +84,6 @@ class ObservabilityCollector:
         self.dlq_events.append((queue, json.dumps(payload)))
 
     # ---------------- Stage Timing ----------------
-    from contextlib import asynccontextmanager
-
     @asynccontextmanager
     async def time_stage(self, stage_name: str):
         start = asyncio.get_event_loop().time()
@@ -91,46 +95,57 @@ class ObservabilityCollector:
 
     # ---------------- Flush ----------------
     async def flush(self):
-        """Flush all metrics, logs, and DLQ events safely in background"""
-        # --- Metrics ---
-        for kind, name, value in self.metric_events:
-            try:
-                if kind == "latency":
-                    self.metrics.record_latency(name, value)
-                elif kind == "increment":
-                    self.metrics.increment(name, value)
-            except Exception as e:
+        """Flush all metrics, logs, and DLQ events at once safely in background and track completion"""
+        task = asyncio.current_task()
+        if task:
+            self.flush_registry.add(task)
+
+        try:
+            # --- Metrics ---
+            for kind, name, value in self.metric_events:
                 try:
-                    self.metrics.increment("metrics_emit_failed")
-                    self.logger.error("metrics_emit_failed", metric=name, error=str(e))
-                except Exception:
-                    pass  # fallback: ignore
+                    if kind == "latency":
+                        self.metrics.record_latency(name, value)
+                    elif kind == "increment":
+                        self.metrics.increment(name, value)
+                except Exception as e:
+                    try:
+                        self.metrics.increment("metrics_emit_failed")
+                        self.logger.error("metrics_emit_failed", metric=name, error=str(e))
+                    except Exception:
+                        pass  # fallback: ignore
 
-        # --- Logs ---
-        for level, event, payload in self.log_events:
-            try:
-                if level == "info":
-                    self.logger.log(event, **payload)
-                elif level == "warning":
-                    self.logger.warning(event, **payload)
-                elif level == "error":
-                    self.logger.error(event, **payload)
-            except Exception as e:
+            # --- Logs ---
+            for level, event, payload in self.log_events:
                 try:
-                    self.metrics.increment("log_emit_failed")
-                    self.logger.error("log_emit_failed", event=event, error=str(e))
-                except Exception:
-                    pass
+                    if level == "info":
+                        self.logger.log(event, **payload)
+                    elif level == "warning":
+                        self.logger.warning(event, **payload)
+                    elif level == "error":
+                        self.logger.error(event, **payload)
+                except Exception as e:
+                    try:
+                        self.metrics.increment("log_emit_failed")
+                        self.logger.error("log_emit_failed", event=event, error=str(e))
+                    except Exception:
+                        pass
 
-        # --- DLQs ---
-        for queue, payload in self.dlq_events:
-            # run DLQ writes in safe background coroutine
-            asyncio.create_task(self._dlq_safe_push(queue, payload))
+            # --- DLQs ---
+            for queue, payload in self.dlq_events:
+                # run DLQ writes in safe background coroutine
+                dlq_task = asyncio.create_task(self._dlq_safe_push(queue, payload))
+                self.flush_registry.add(dlq_task)
+                dlq_task.add_done_callback(self.flush_registry.discard)
 
-        # Clear after flush
-        self.metric_events.clear()
-        self.log_events.clear()
-        self.dlq_events.clear()
+            # Clear after flush
+            self.metric_events.clear()
+            self.log_events.clear()
+            self.dlq_events.clear()
+
+        finally:
+            if task:
+                self.flush_registry.discard(task)
 
     async def _dlq_safe_push(self, queue: str, payload: str):
         """Internal safe DLQ push that is used when flush background task."""
@@ -142,3 +157,9 @@ class ObservabilityCollector:
                 self.logger.error("dlq_push_failed", queue=queue, error=str(e))
             except Exception:
                 pass
+
+    # # ---------------- Shutdown Drain ----------------
+    # async def flush_all(self):
+    #     """Wait for all in-flight flushes and DLQ pushes to complete."""
+    #     if self._pending_tasks:
+    #         await asyncio.gather(*self._pending_tasks, return_exceptions=True)
