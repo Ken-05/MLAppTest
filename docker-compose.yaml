@@ -18,15 +18,29 @@ services:
         condition: service_healthy
     environment:
       - REDIS_URL=redis://redis:6379
-      - MEMBER_DATA_URL=http://mocks:8000
-      - PREDICTION_URL=http://mocks:8000
-      - OFFER_URL=http://mocks:8000
-# # Github Actions
-#      - MEMBER_DATA_URL=http://member_data:8000
-#      - PREDICTION_URL=http://prediction:8001
-#      - OFFER_URL=http://offer:8002
+      - MEMBER_DATA_URL=http://member_data:8083
+      - PREDICTION_URL=http://prediction:8085
+      - OFFER_URL=http://offer:8084
 
-  mocks:
-    image: python:3.11-slim
-    command: python /app/run_mocks.py
-    volumes: ["./scripts/run_mocks.py:/app/run_mocks.py"]
+  member_data:
+    build:
+      context: .
+      dockerfile: Dockerfile.member_data
+    ports:
+      - "8083:8083"
+    environment:
+      - REDIS_URL=redis://redis:6379
+
+  prediction:
+    build:
+      context: .
+      dockerfile: Dockerfile.prediction
+    ports:
+      - "8085:8085"
+
+  offer:
+    build:
+      context: .
+      dockerfile: Dockerfile.offer
+    ports:
+      - "8084:8084"

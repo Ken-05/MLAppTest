@@ -5,6 +5,7 @@ from fastapi.responses import JSONResponse
 import httpx
 import redis.asyncio as redis
 from contextlib import asynccontextmanager
+import logging
 import json
 from datetime import datetime
 
@@ -18,7 +19,7 @@ from solution.app.services.offer_client import OfferClient
 from solution.app.services.feature_engine import FeatureEngine
 from solution.app.services.idempotency import IdempotencyService
 from solution.app.services.resilience import CircuitBreaker, ConcurrencyLimiter
-from solution.app.observability.logging import setup_logging, generate_request_id, RequestLogger
+from solution.app.observability.log_utils import setup_logging, generate_request_id, RequestLogger
 from solution.app.observability.metrics import metrics
 from solution.app.helpers import (
     validation, idempotency_helper, history_helper,
@@ -35,7 +36,6 @@ setup_logging(settings.LOG_LEVEL)
 async def lifespan(app: FastAPI):
     app.state.http = httpx.AsyncClient(timeout=httpx.Timeout(settings.HTTP_TIMEOUT), limits=httpx.Limits(max_connections=settings.MAX_CONNECTIONS))
     app.state.redis = redis.from_url(settings.REDIS_URL, decode_responses=True, socket_timeout=settings.REDIS_TIMEOUT, socket_connect_timeout=settings.REDIS_TIMEOUT)
-
     # Resilience components
     app.state.cb_member_get = CircuitBreaker(settings.CB_FAILURE_THRESHOLD, settings.CB_RECOVERY_SECONDS)
     app.state.cb_member_post = CircuitBreaker(settings.CB_FAILURE_THRESHOLD, settings.CB_RECOVERY_SECONDS)
@@ -76,7 +76,10 @@ async def get_metrics():
 
 @app.post("/process-transaction", response_model=OfferResult)
 async def process_transaction(raw: TransactionIn, request: Request, background_tasks: BackgroundTasks):
-    logger = RequestLogger(app.logger if hasattr(app, "logger") else app, generate_request_id())
+    app_logger = logging.getLogger("App")
+    logger = RequestLogger(app_logger, generate_request_id())
+
+    # logger = RequestLogger(app.logger if hasattr(app, "logger") else app, generate_request_id())
     obs = ObservabilityCollector(metrics, logger, app.state.redis, app.state.flush_registry)
 
     # Validation
@@ -96,6 +99,7 @@ async def process_transaction(raw: TransactionIn, request: Request, background_t
     offer_client = OfferClient(app.state.http, app.state.cb_offer, app.state.limiter)
 
 
+
     # Fetch history
     history = await history_helper.fetch_member_history(raw, member_client, app.state.pending_tracker, obs)
     if history is None:
@@ -108,6 +112,8 @@ async def process_transaction(raw: TransactionIn, request: Request, background_t
 
     # Add transaction to pending tracker in cache
     await persistence_helper.cache_member_data_pending(raw, app.state.pending_tracker, obs)
+    # await persistence_helper.store_member_data_with_tracking(raw, member_client, app.state.pending_tracker, obs)
+
 
     # Predictions
     predictions = await prediction_helper.predict_for_member(raw, features, prediction_client, obs)

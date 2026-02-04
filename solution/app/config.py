@@ -2,13 +2,13 @@ from pydantic_settings import BaseSettings
 from pydantic import Field
 
 class Settings(BaseSettings):
-    MEMBER_DATA_URL: str = Field("http://localhost:8000", env="MEMBER_DATA_URL")
-    PREDICTION_URL: str = Field("http://localhost:8000", env="PREDICTION_URL")
-    OFFER_URL: str = Field("http://localhost:8000", env="OFFER_URL")
+    MEMBER_DATA_URL: str = Field("http://localhost:8083", env="MEMBER_DATA_URL")
+    PREDICTION_URL: str = Field("http://localhost:8085", env="PREDICTION_URL")
+    OFFER_URL: str = Field("http://localhost:8084", env="OFFER_URL")
 
     # HTTP client
-    HTTP_TIMEOUT: float = 0.5
-    MAX_CONNECTIONS: int = 500
+    HTTP_TIMEOUT: float = 4
+    MAX_CONNECTIONS: int = 800
     EXTERNAL_CONCURRENCY_LIMIT: int = 100
 
     # Redis
@@ -20,8 +20,8 @@ class Settings(BaseSettings):
     PENDING_TTL_SECONDS: int = 600  # 2x max background task time
 
     # Circuit breaker
-    CB_FAILURE_THRESHOLD: int = 5
-    CB_RECOVERY_SECONDS: int = 30
+    CB_FAILURE_THRESHOLD: int = 50
+    CB_RECOVERY_SECONDS: int = 5
 
     # Defaults
     DEFAULT_OFFER: str = "10% Bonus"

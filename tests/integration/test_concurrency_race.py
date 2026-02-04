@@ -19,7 +19,7 @@ async def test_high_frequency_consistency_race(tracker, breaker_get):
     transaction_id = f"{member_id}:test"
     await tracker.add(member_id, transaction_id, payload)
 
-    # Mock the 'client' (API) to simulate the Database being slow/empty
+    # Mock the 'client' to simulate the Database being slow/empty
     client = AsyncMock()
     client.breaker_get = breaker_get
     client.get_member_data.return_value = []
@@ -31,7 +31,6 @@ async def test_high_frequency_consistency_race(tracker, breaker_get):
     context_manager.__aexit__ = AsyncMock()
     obs.time_stage.return_value = context_manager
 
-    # Request B fetches history
     history = await history_helper.fetch_member_history(
         TransactionIn(memberId=member_id), client, tracker, obs
     )

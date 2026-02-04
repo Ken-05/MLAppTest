@@ -3,9 +3,26 @@ import pytest
 import pytest_asyncio
 import httpx
 import redis.asyncio as redis
+
+from solution.app.schemas import MemberData
+from solution.app.services.feature_engine import FeatureEngine
 from solution.app.services.pending_tracker import PendingTracker
 from solution.app.services.resilience import CircuitBreaker, ConcurrencyLimiter
 
+@pytest.fixture
+def feature_engine():
+    return FeatureEngine()
+
+@pytest.fixture
+def unsorted_history():
+    return [
+        MemberData(memberId="m1", lastTransactionUtcTs="2024-03-02T10:00:00Z",
+                   lastTransactionPointsBought=20.0, lastTransactionRevenueUsd=10.0, lastTransactionType="BUY"),
+        MemberData(memberId="m1", lastTransactionUtcTs="2024-03-03T10:00:00Z",
+                   lastTransactionPointsBought=30.0, lastTransactionRevenueUsd=15.0, lastTransactionType="BUY"),
+        MemberData(memberId="m1", lastTransactionUtcTs="2024-03-01T10:00:00Z",
+                   lastTransactionPointsBought=10.0, lastTransactionRevenueUsd=5.0, lastTransactionType="BUY"),
+    ]
 
 @pytest_asyncio.fixture
 async def tracker():

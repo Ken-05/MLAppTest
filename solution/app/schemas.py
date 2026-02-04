@@ -5,7 +5,7 @@ from enum import Enum
 
 class TransactionIn(BaseModel):
     memberId: Optional[str] = None
-    lastTransactionUtcTs: Optional[str] = None
+    lastTransactionUtcTs: Optional[str] = "UNRECORDED"
     lastTransactionType: Optional[str] = "UNKNOWN"
     lastTransactionPointsBought: Optional[float] = 0.0
     lastTransactionRevenueUsd: Optional[float] = 0.0

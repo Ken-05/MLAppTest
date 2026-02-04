@@ -7,33 +7,33 @@ def analyze():
     print("--- Final Production Performance Audit ---")
     try:
         # Pulling live snapshot from the orchestrator's /metrics endpoint
-        resp = httpx.get("http://localhost:5000/metrics", timeout=5)
+        resp = httpx.get("http://localhost:8080/metrics", timeout=5)
         stats = resp.json()
 
+        stages = ["fetch_history", "feature_engineering", "prediction", "offer_assignment"]
+
+        print(f"{'Stage':<20} | {'Count':<8} | {'Avg (ms)':<10} | {'P95 (ms)':<10}")
+        print("-" * 55)
+
+        for s in stages:
+            # Using exact requested structure: metrics["latencies"][stage][metric]
+            count = stats["latencies"][s]["count"]
+            avg = stats["latencies"][s]["avg_ms"]
+            p95 = stats["latencies"][s]["p95_ms"]
+
+            print(f"{s:20} | {count:8} | {avg:10.2f} | {p95:10.2f}")
+
+        # Summary of reliability counters
         counts = stats.get("counters", {})
-        latencies = stats.get("latencies", {}).get("total_request_time", {})
+        print("\n--- Reliability Counters ---")
+        print(f"Partial Data:                    {counts.get('partial_transaction_data', 0)}")
+        print(f"Storage Fails:                   {counts.get('store_member_data_failed', 0)}")
+        print(f"DLQ Fails:                       {counts.get('dlq_push_failed', 0)}")
+        print(f"Redis Idempotency timeouts:      {counts.get('idempotency_timeout', 0)}")
+        print(f"Member Circuit Breaker Open:     {counts.get('member_cb_open', 0)}")
+        print(f"Offer Circuit Breaker Open:      {counts.get('offer_cb_open', 0)}")
+        print(f"Prediction Circuit Breaker Open: {counts.get('prediction_cb_open', 0)}")
 
-        total = latencies.get("count", 0)
-        if total == 0:
-            print("No data found. Did the streamer run?")
-            sys.exit(1)
-
-        success_rate = (counts.get("success", 0) / total) * 100
-        degraded_rate = (counts.get("degraded", 0) / total) * 100
-
-        print(f"Total Transactions: {total}")
-        print(f"Success Rate: {success_rate:.2f}%")
-        print(f"Degraded Rate: {degraded_rate:.2f}%")
-        print(f"Average Latency: {latencies.get('avg_ms'):.2f}ms")
-        print(f"P95 Latency: {latencies.get('p95_ms'):.2f}ms")
-        print(f"Max Latency: {latencies.get('max_ms'):.2f}ms")
-
-        # Check for specific failure types
-        if counts.get("member_cb_open", 0) > 0:
-            print(f"ALERT: Member Service Circuit Breaker tripped {counts['member_cb_open']} times!")
-
-        if counts.get("idempotency_timeout", 0) > 0:
-            print(f"ALERT: Redis Idempotency timeouts detected!")
 
     except Exception as e:
         print(f"Analysis failed: {e}")

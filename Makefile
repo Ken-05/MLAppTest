@@ -1,7 +1,7 @@
 .PHONY: setup test-unit test-integration test-e2e stress-test sla-check run-all clean
 
 # Variables
-APP_PORT=5000
+APP_PORT=8080
 REDIS_URL=redis://localhost:6379
 
 setup:

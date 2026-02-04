@@ -17,22 +17,59 @@ class FeatureEngine:
         return str(val).upper() if val else default
 
     @staticmethod
-    def _days_since(ts: Optional[str]) -> int:
-        if not ts:
-            return 0
+    def sort_transactions_by_time(transactions: List[MemberData], reverse: bool = True) -> List[MemberData]:
+        def get_timestamp(txn: MemberData):
+            ts = txn.lastTransactionUtcTs
+            if not ts:
+                return datetime.min.replace(tzinfo=timezone.utc)
+
+            try:
+                dt = datetime.fromisoformat(ts.replace("Z", "+00:00"))
+                return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+            except (ValueError, TypeError):
+                return datetime.min.replace(tzinfo=timezone.utc)
+
+        return sorted(transactions, key=get_timestamp, reverse=reverse)
+
+
+    @classmethod
+    def _days_since(cls, current_txn: TransactionIn, history: List[MemberData]) -> int:
         try:
-            dt = datetime.fromisoformat(ts.replace("Z", "+00:00"))
-            if dt.tzinfo is None:
-                dt = dt.replace(tzinfo=timezone.utc)  # assume UTC if missing
-            delta = datetime.now(timezone.utc) - dt
+            if not history or not current_txn.lastTransactionUtcTs:
+                return 0
+
+            latest_h = history[-1]
+
+            def to_dt(ts):
+                dt = datetime.fromisoformat(ts.replace("Z", "+00:00"))
+                return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+
+            curr_dt = to_dt(current_txn.lastTransactionUtcTs)
+            prev_dt = to_dt(latest_h.lastTransactionUtcTs)
+
+            delta = curr_dt - prev_dt
             return max(0, delta.days)
         except Exception:
             return 0
 
 
+    # def _days_since(ts: Optional[str]) -> int:
+    #     if not ts:
+    #         return 0
+    #     try:
+    #         dt = datetime.fromisoformat(ts.replace("Z", "+00:00"))
+    #         if dt.tzinfo is None:
+    #             dt = dt.replace(tzinfo=timezone.utc)  # assume UTC if missing
+    #         delta = datetime.now(timezone.utc) - dt
+    #         return max(0, delta.days)
+    #     except Exception:
+    #         return 0
+
+
     @classmethod
     def compute_features(cls, current_txn: TransactionIn, history: List[MemberData]) -> MemberFeatures:
-        all_txns = history + [current_txn]
+        sorted_history = cls.sort_transactions_by_time(history, reverse=False)
+        all_txns = sorted_history + [current_txn]
         n = len(all_txns) or 1
 
         pts = np.array([cls._safe_float(t.lastTransactionPointsBought) for t in all_txns])
@@ -51,5 +88,6 @@ class FeatureEngine:
             PCT_BUY_TRANSACTIONS=float(np.count_nonzero(types == "BUY") / n),
             PCT_GIFT_TRANSACTIONS=float(np.count_nonzero(types == "GIFT") / n),
             PCT_REDEEM_TRANSACTIONS=float(np.count_nonzero(types == "REDEEM") / n),
-            DAYS_SINCE_LAST_TRANSACTION=cls._days_since(current_txn.lastTransactionUtcTs),
+            # DAYS_SINCE_LAST_TRANSACTION=cls._days_since(current_txn.lastTransactionUtcTs),
+            DAYS_SINCE_LAST_TRANSACTION=cls._days_since(current_txn, sorted_history),
         )

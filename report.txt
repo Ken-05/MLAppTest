@@ -290,6 +290,15 @@ each request is self-contained and safe to retry. However, it maintains operatio
 
 
 
+In the real world, transactions don't arrive in a perfectly smooth line; they arrive in bursts. Your test showed that:
+
+Safe Zone: ~2-5 transactions per second (the 0.1s to 1.0s sleep).
+
+Danger Zone: ~100+ transactions per second (the 0.001s sleep).
+
+To handle the "Danger Zone" without slowing down your users, you would eventually need to scale horizontally (run more instances of :8083) or use a Message Queue (like RabbitMQ or Kafka) to buffer the persistence tasks.
+
+
 
 
 

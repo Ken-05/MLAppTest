@@ -1,4 +1,5 @@
 import time
+import random
 import asyncio
 from enum import Enum
 from typing import Callable, Awaitable, Any
@@ -25,7 +26,8 @@ class CircuitBreaker:
                     return True
                 return False
             elif self.state == CircuitState.HALF_OPEN:
-                return False
+                # Let 20% of traffic through to "test" the service
+                return random.random() < 0.20
             return True
 
     def record_success(self) -> None:
