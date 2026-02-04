@@ -49,7 +49,8 @@ async def lifespan(app: FastAPI):
     app.state.flush_registry = set()
 
     yield
-    # Drain all in-flight observability flushes + DLQ pushes
+    # Ensure all background observability tasks (logs/metrics) are completed
+    # before the worker shuts down to prevent data loss.
     if app.state.flush_registry:
         await asyncio.gather(*app.state.flush_registry, return_exceptions=True)
     await app.state.http.aclose()
@@ -76,13 +77,15 @@ async def get_metrics():
 
 @app.post("/process-transaction", response_model=OfferResult)
 async def process_transaction(raw: TransactionIn, request: Request, background_tasks: BackgroundTasks):
+    """
+        Orchestrates the transaction flow:
+        Validates -> Checks Idempotency -> Fetches History -> Predicts -> Assigns Offer.
+        Returns a default offer (Degraded status) if non-critical external services fail.
+        """
     app_logger = logging.getLogger("App")
     logger = RequestLogger(app_logger, generate_request_id())
-
-    # logger = RequestLogger(app.logger if hasattr(app, "logger") else app, generate_request_id())
     obs = ObservabilityCollector(metrics, logger, app.state.redis, app.state.flush_registry)
 
-    # Validation
     validation.validate_transaction(raw, obs)
 
     # Idempotency check
@@ -112,8 +115,6 @@ async def process_transaction(raw: TransactionIn, request: Request, background_t
 
     # Add transaction to pending tracker in cache
     await persistence_helper.cache_member_data_pending(raw, app.state.pending_tracker, obs)
-    # await persistence_helper.store_member_data_with_tracking(raw, member_client, app.state.pending_tracker, obs)
-
 
     # Predictions
     predictions = await prediction_helper.predict_for_member(raw, features, prediction_client, obs)
@@ -123,7 +124,8 @@ async def process_transaction(raw: TransactionIn, request: Request, background_t
     # Offer assignment
     offer = await offer_helper.assign_offer(raw, features, predictions, offer_client, obs)
 
-    # Persist member data asynchronously if all goes well
+    # Fire-and-forget: Persist data to the main DB after responding to the user
+    # to keep latency low.
     background_tasks.add_task(persistence_helper.store_member_data_with_tracking, raw, member_client,
                               app.state.pending_tracker, obs)
 
