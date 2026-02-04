@@ -1,0 +1,55 @@
+from datetime import datetime, timezone
+from typing import List, Dict, Any, Optional
+import numpy as np
+from solution.app.schemas import TransactionIn, MemberFeatures, MemberData
+
+
+class FeatureEngine:
+    @staticmethod
+    def _safe_float(val: Any, default: float = 0.0) -> float:
+        try:
+            return float(val) if val is not None else default
+        except (ValueError, TypeError):
+            return default
+
+    @staticmethod
+    def _safe_str(val: Any, default: str = "UNKNOWN") -> str:
+        return str(val).upper() if val else default
+
+    @staticmethod
+    def _days_since(ts: Optional[str]) -> int:
+        if not ts:
+            return 0
+        try:
+            dt = datetime.fromisoformat(ts.replace("Z", "+00:00"))
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=timezone.utc)  # assume UTC if missing
+            delta = datetime.now(timezone.utc) - dt
+            return max(0, delta.days)
+        except Exception:
+            return 0
+
+
+    @classmethod
+    def compute_features(cls, current_txn: TransactionIn, history: List[MemberData]) -> MemberFeatures:
+        all_txns = history + [current_txn]
+        n = len(all_txns) or 1
+
+        pts = np.array([cls._safe_float(t.lastTransactionPointsBought) for t in all_txns])
+        rev = np.array([cls._safe_float(t.lastTransactionRevenueUsd) for t in all_txns])
+        types = np.array([cls._safe_str(t.lastTransactionType) for t in all_txns])
+
+        # Replace any accidental NaNs with 0.0 before doing math
+        pts = np.nan_to_num(pts, nan=0.0)
+        rev = np.nan_to_num(rev, nan=0.0)
+
+        return MemberFeatures(
+            AVG_POINTS_BOUGHT=float(np.nan_to_num(np.mean(pts), nan=0.0)),
+            AVG_REVENUE_USD=float(np.nan_to_num(np.mean(rev), nan=0.0)),
+            LAST_3_TRANSACTIONS_AVG_POINTS_BOUGHT=float(np.nan_to_num(np.mean(pts[-3:]), nan=0.0)),
+            LAST_3_TRANSACTIONS_AVG_REVENUE_USD=float(np.nan_to_num(np.mean(rev[-3:]), nan=0.0)),
+            PCT_BUY_TRANSACTIONS=float(np.count_nonzero(types == "BUY") / n),
+            PCT_GIFT_TRANSACTIONS=float(np.count_nonzero(types == "GIFT") / n),
+            PCT_REDEEM_TRANSACTIONS=float(np.count_nonzero(types == "REDEEM") / n),
+            DAYS_SINCE_LAST_TRANSACTION=cls._days_since(current_txn.lastTransactionUtcTs),
+        )
