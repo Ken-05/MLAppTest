@@ -1,20 +1,21 @@
 import pytest
 import asyncio
 from solution.app.services.resilience import CircuitBreaker, ConcurrencyLimiter, CircuitState
+from tests.conftest import resilience_components_3
 
 
 # --------------------------
 # CircuitBreaker Tests
 # --------------------------
-
-def test_circuit_allows_initial_requests():
-    breaker = CircuitBreaker(failure_threshold=3, recovery_time=10)
-    assert breaker.allow_request() is True
+@pytest.mark.asyncio
+async def test_circuit_allows_initial_requests(resilience_components_3):
+    breaker = resilience_components_3["breaker"]
+    assert await breaker.allow_request() is True
     assert breaker.state == CircuitState.CLOSED
 
-
-def test_circuit_opens_after_threshold_failures():
-    breaker = CircuitBreaker(failure_threshold=3, recovery_time=10)
+@pytest.mark.asyncio
+async def test_circuit_opens_after_threshold_failures(resilience_components_3):
+    breaker = resilience_components_3["breaker"]
 
     breaker.record_failure()
     breaker.record_failure()
@@ -22,7 +23,7 @@ def test_circuit_opens_after_threshold_failures():
 
     breaker.record_failure()
     assert breaker.state == CircuitState.OPEN
-    assert breaker.allow_request() is False
+    assert await breaker.allow_request() is False
 
 
 @pytest.mark.asyncio
@@ -38,7 +39,8 @@ async def test_circuit_transitions_to_half_open_after_recovery():
     # Only the first one should initiate the 'trial'
     results = await asyncio.gather(*[breaker.allow_request() for _ in range(10)])
     assert breaker.state == CircuitState.HALF_OPEN
-    assert results[0] is True  # Trial allowed
+    assert results[0] is True  # Trial allowed for only one request
+    assert results[1] is False
 
 
 def test_circuit_closes_on_success_after_half_open():
@@ -75,11 +77,12 @@ async def test_circuit_breaker_half_open_exhaustion():
     cb.record_failure()
     await asyncio.sleep(0.2)
 
+    assert cb.state == CircuitState.OPEN
     # First request sets to HALF_OPEN
     allowed_1 = await cb.allow_request()
     assert cb.state == CircuitState.HALF_OPEN
 
-    # Second request arriving 1ms later while first is still 'trying'
+    # Second request arriving 1ms later after first is tried
     allowed_2 = await cb.allow_request()
 
     # Only 1 request should be allowed in HALF_OPEN at a time
@@ -93,8 +96,8 @@ async def test_circuit_breaker_half_open_exhaustion():
 # --------------------------
 
 @pytest.mark.asyncio
-async def test_concurrency_limiter_allows_task_execution():
-    limiter = ConcurrencyLimiter(limit=1)
+async def test_concurrency_limiter_allows_task_execution(resilience_components):
+    limiter = resilience_components["limiter"]
 
     async def sample_task():
         return "ok"
@@ -104,8 +107,8 @@ async def test_concurrency_limiter_allows_task_execution():
 
 
 @pytest.mark.asyncio
-async def test_concurrency_limiter_enforces_limit():
-    limiter = ConcurrencyLimiter(limit=1)
+async def test_concurrency_limiter_enforces_limit(resilience_components):
+    limiter = resilience_components["limiter"]
     order = []
 
     async def task(name):
@@ -126,8 +129,8 @@ async def test_concurrency_limiter_enforces_limit():
 
 
 @pytest.mark.asyncio
-async def test_concurrency_limiter_propagates_exceptions():
-    limiter = ConcurrencyLimiter(limit=1)
+async def test_concurrency_limiter_propagates_exceptions(resilience_components):
+    limiter = resilience_components["limiter"]
 
     async def failing_task():
         raise ValueError("boom")

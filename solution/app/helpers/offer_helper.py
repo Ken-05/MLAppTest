@@ -7,6 +7,7 @@ async def assign_offer(raw, features, predictions, offer_client, obs: Observabil
     async with obs.time_stage("offer_assignment"):
         try:
             offer = await offer_client.assign_offer(predictions)
+
             obs.log_info("offer_assigned", memberId=raw.memberId, offer=offer)
             return offer
         except Exception as e:

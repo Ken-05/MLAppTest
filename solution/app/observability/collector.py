@@ -41,12 +41,11 @@ class ObservabilityCollector:
     # --- Idempotency check ---
     async def check_idempotency(self, idempotency_service, member_id: str, txn_ts: str, redis_timeout: float):
         try:
-            if txn_ts and await asyncio.wait_for(idempotency_service.is_duplicate(member_id, txn_ts),
+            if await asyncio.wait_for(idempotency_service.is_duplicate(member_id, txn_ts),
                                                  timeout=redis_timeout):
                 self.increment("duplicates")
                 return True
-            if txn_ts:
-                await asyncio.wait_for(idempotency_service.mark_seen(member_id, txn_ts), timeout=redis_timeout)
+            await asyncio.wait_for(idempotency_service.mark_seen(member_id, txn_ts), timeout=redis_timeout)
             return False
         except asyncio.TimeoutError as e:
             self.increment("idempotency_timeout")
@@ -79,7 +78,7 @@ class ObservabilityCollector:
             "timestamp": datetime.utcnow().isoformat() + "Z",
         }
 
-    async def push_dlq(self, queue: str, payload: dict):
+    def push_dlq(self, queue: str, payload: dict):
         """Queue a DLQ write to be run in background safely"""
         self.dlq_events.append((queue, json.dumps(payload)))
 

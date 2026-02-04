@@ -3,8 +3,8 @@ from pydantic import Field
 
 class Settings(BaseSettings):
     MEMBER_DATA_URL: str = Field("http://localhost:8000", env="MEMBER_DATA_URL")
-    PREDICTION_URL: str = Field("http://localhost:8001", env="PREDICTION_URL")
-    OFFER_URL: str = Field("http://localhost:8002", env="OFFER_URL")
+    PREDICTION_URL: str = Field("http://localhost:8000", env="PREDICTION_URL")
+    OFFER_URL: str = Field("http://localhost:8000", env="OFFER_URL")
 
     # HTTP client
     HTTP_TIMEOUT: float = 0.5

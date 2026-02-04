@@ -8,12 +8,19 @@ from solution.app.schemas import ResponseStatus
 
 @pytest.mark.asyncio
 async def test_e2e_with_redis_cleanup_no_ts():
-    async with httpx.AsyncClient(base_url="http://localhost:5000") as client:
+    async with httpx.AsyncClient(base_url="http://localhost:8080") as client:
         r = aioredis.from_url(settings.REDIS_URL, decode_responses=True)
+        await r.flushdb()
         mid = "user1_e2e_audit"
 
         resp = await client.post("/process-transaction", json={"memberId": mid, "lastTransactionPointsBought": 10})
+        if resp.status_code != 200:
+            print(f"ERROR BODY: {resp.text}")
         assert resp.status_code == 200
+        # Debugging helper
+        all_keys = await r.keys("*")
+        print(f"DEBUG: All keys currently in Redis: {all_keys}")
+        print(f"DEBUG: Looking for: seen:{mid}:None")
 
         # Verify Idempotency exists immediately
         assert await r.exists(f"seen:{mid}:None")  # Assuming no TS sent
@@ -27,13 +34,15 @@ async def test_e2e_with_redis_cleanup_no_ts():
         data = resp.json()
         assert "offer" in data
         assert data["memberId"] == mid
+        await r.flushdb()
+        await r.close()
 
 
 @pytest.mark.asyncio
 async def test_e2e_and_side_effects():
-    async with httpx.AsyncClient(base_url="http://localhost:5000") as client:
+    async with httpx.AsyncClient(base_url="http://localhost:8080") as client:
         r = aioredis.from_url(settings.REDIS_URL, decode_responses=True)
-
+        await r.flushdb()
         member_id = "user99_e2e_audit"
         payload = {
             "memberId": member_id,
@@ -58,5 +67,5 @@ async def test_e2e_and_side_effects():
 
         pending = await r.lrange(f"pending:{member_id}", 0, -1)
         assert len(pending) == 0, "Background task failed to remove transaction from PendingTracker"
-
+        await r.flushdb()
         await r.close()

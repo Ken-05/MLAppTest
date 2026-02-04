@@ -8,6 +8,7 @@ async def compute_features(raw, history, obs: ObservabilityCollector):
     async with obs.time_stage("feature_engineering"):
         try:
             # prevent event loop starvation because of synchronous numpy operations
+
             features = await asyncio.to_thread(FeatureEngine.compute_features, raw, history) # offload to worker thread in thread pool
             obs.log_info("features_computed", memberId=raw.memberId, features=features.dict())
             return features

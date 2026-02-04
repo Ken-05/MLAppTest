@@ -24,6 +24,8 @@ class CircuitBreaker:
                     self.state = CircuitState.HALF_OPEN
                     return True
                 return False
+            elif self.state == CircuitState.HALF_OPEN:
+                return False
             return True
 
     def record_success(self) -> None:

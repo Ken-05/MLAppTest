@@ -6,6 +6,7 @@ async def predict_for_member(raw, features, prediction_client, obs: Observabilit
     async with obs.time_stage("prediction"):
         try:
             predictions = await prediction_client.predict(features)
+
             obs.log_info("predictions_received", memberId=raw.memberId, predictions=predictions.dict())
             return predictions
         except Exception as e:

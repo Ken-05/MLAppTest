@@ -32,7 +32,7 @@ class MemberDataClient:
             if resp.status_code == 404:
                 return []
             resp.raise_for_status()
-            return resp
+            return [MemberData(**item) for item in resp.json()]
 
         try:
             data = await self.limiter.run(_call)

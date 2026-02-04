@@ -4,15 +4,15 @@ import httpx
 from typing import Optional
 import random
 
-API_URL = "http://localhost:5000/process-transaction"
+API_URL = "http://localhost:8080/process-transaction"
 
 async def send_row(client: httpx.AsyncClient, row: pd.Series) -> None:
     payload = {
-    "memberId": str(row.get("memberID")) if pd.notna(row.get("memberID")) else None,
+    "memberId": str(row.get("memberId")) if pd.notna(row.get("memberId")) else None,
     "lastTransactionUtcTs": row.get("lastTransactionUtcTs") if pd.notna(row.get("lastTransactionUtcTs")) else None,
     "lastTransactionType": row.get("lastTransactionType") if pd.notna(row.get("lastTransactionType")) else None,
     "lastTransactionPointsBought": float(row.get("lastTransactionPointsBought")) if pd.notna(row.get("lastTransactionPointsBought")) else None,
-    "lastTransactionRevenueUsd": float(row.get("lastTransactionRevenueUSD")) if pd.notna(row.get("lastTransactionRevenueUSD")) else None,
+    "lastTransactionRevenueUSD": float(row.get("lastTransactionRevenueUSD")) if pd.notna(row.get("lastTransactionRevenueUSD")) else None,
     }
     await client.post(API_URL, json=payload)
 
@@ -25,6 +25,7 @@ async def run_stream(path: str, chunk_size: int = 2500) -> None:
             tasks = []
             for _, row in chunk.iterrows():
                 # Schedule each request as a task
+                print(".", end="")
                 task = asyncio.create_task(send_row(client, row))
                 tasks.append(task)
 
