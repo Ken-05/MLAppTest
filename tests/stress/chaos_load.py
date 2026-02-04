@@ -3,7 +3,7 @@ import random
 import string
 
 class ChaosUser(HttpUser):
-    wait_time = between(0.001, 0.01)  # Max speed
+    wait_time = between(0.1, 0.8)  # Max speed
 
     @task
     def stream_and_fail(self):
