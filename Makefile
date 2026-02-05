@@ -12,7 +12,7 @@ test-unit:
 	pytest tests/unit/
 
 test-integration:
-	docker-compose up -d redis mocks
+	docker-compose up -d redis member_data prediction offer
 	# Clear redis before starting
 	docker exec -it $$(docker ps -qf "name=redis") redis-cli flushall
 	pytest tests/integration/
@@ -27,8 +27,8 @@ start-app:
 
 test-e2e:
 	# Starts everything and runs end-to-end checks
-	docker-compose up -d redis mocks
-	sleep 3
+	docker-compose up -d
+	sleep 5
 	$(MAKE) start-app
 	pytest tests/e2e/
 	$(MAKE) stop-app
@@ -58,5 +58,5 @@ clean:
 	docker-compose down
 	$(MAKE) stop-app
 	find . -type d -name "__pycache__" -exec rm -rf {} +
-	rm -f app.log mocks.log .app.pid
+	rm -f app.log .app.pid
 
