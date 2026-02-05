@@ -1,9 +1,13 @@
-# solution/app/helpers/history_helper.py
 from solution.app.schemas import TransactionIn, MemberData
 from solution.app.services.member_client import MemberDataClient
 from solution.app.observability.collector import ObservabilityCollector
 
-
+"""
+Helper for retrieving and aggregating member transaction history.
+Combines permanent records from the Member Service with temporary 
+'pending' transactions stored in Redis to provide a consistent view 
+of member state during high-frequency events.
+"""
 async def fetch_member_history(raw: TransactionIn, member_client: MemberDataClient, pending_tracker, obs: ObservabilityCollector):
     async with obs.time_stage("fetch_history"):
         try:

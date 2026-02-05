@@ -1,8 +1,11 @@
-# solution/app/helpers/offer_helper.py
 from solution.app.observability.collector import ObservabilityCollector
 from solution.app.config import settings
 
-
+"""
+Helper for orchestrating the final offer assignment.
+Handles communication with the Offer Service and provides a fallback 
+mechanism (Default Offer) if the assignment logic fails.
+"""
 async def assign_offer(raw, features, predictions, offer_client, obs: ObservabilityCollector):
     async with obs.time_stage("offer_assignment"):
         try:

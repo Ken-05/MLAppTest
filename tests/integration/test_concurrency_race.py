@@ -5,14 +5,23 @@ from unittest.mock import AsyncMock, MagicMock
 from solution.app.schemas import TransactionIn
 
 
-# tests/integration/test_concurrency_race.py
-
+"""
+Integration test for 'Read-After-Write' consistency.
+Verifies that the system can see data that has been submitted but not yet 
+permanently persisted in the downstream Member Service database.
+"""
 @pytest.mark.asyncio
 async def test_high_frequency_consistency_race(tracker, breaker_get):
     """
-    Simulate Request A and Request B for the same user.
-    Request A is still 'pending' in Redis while Request B starts.
+    SCENARIO:
+    A user submits a transaction (Request A). While Request A is being processed
+    but not yet stored in the Member Service, Request B arrives for the same user.
+
+    EXPECTED BEHAVIOR:
+    Request B must fetch the history from the 'Pending Tracker' (Redis) to ensure
+    it has the most up-to-date view of the user's state.
     """
+
     member_id = "race_user_1"
 
     payload = {"memberId": member_id, "lastTransactionPointsBought": 500}
@@ -38,3 +47,4 @@ async def test_high_frequency_consistency_race(tracker, breaker_get):
     # Assert: Request B MUST see Request A's data from the tracker
     assert len(history) == 1
     assert history[0].lastTransactionPointsBought == 500
+

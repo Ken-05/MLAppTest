@@ -1,7 +1,10 @@
-# solution/app/helpers/prediction_helper.py
 from solution.app.observability.collector import ObservabilityCollector
 
-
+"""
+Helper for coordinating ML model inference.
+Processes engineered features through the Prediction Client to get 
+ATS AND RESP scores.
+"""
 async def predict_for_member(raw, features, prediction_client, obs: ObservabilityCollector):
     async with obs.time_stage("prediction"):
         try:

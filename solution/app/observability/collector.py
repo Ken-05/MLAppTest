@@ -7,6 +7,11 @@ from contextlib import asynccontextmanager
 
 
 class ObservabilityCollector:
+    """
+    Stages metrics, logs, and DLQ events in memory during a request's lifecycle.
+    Prevents blocking the main transaction flow with multiple I/O calls.
+    All events are dispatched to their respective sinks during the .flush() call.
+    """
     def __init__(self, metrics, logger, redis, flush_registry: set):
         self.metrics = metrics
         self.logger = logger
@@ -94,13 +99,19 @@ class ObservabilityCollector:
 
     # ---------------- Flush ----------------
     async def flush(self):
-        """Flush all metrics, logs, and DLQ events at once safely in background and track completion"""
+        """
+        Dispatches all staged events.
+        Note: DLQ pushes are wrapped in new asyncio tasks to ensure they
+        don't block the response to the user.
+        """
         task = asyncio.current_task()
         if task:
+            # Register this task so the lifespan handler knows to wait
+            # for it during app shutdown.
             self.flush_registry.add(task)
 
         try:
-            # --- Metrics ---
+            # Emit Metrics: Processed synchronously within the flush task
             for kind, name, value in self.metric_events:
                 try:
                     if kind == "latency":
@@ -112,9 +123,11 @@ class ObservabilityCollector:
                         self.metrics.increment("metrics_emit_failed")
                         self.logger.error("metrics_emit_failed", metric=name, error=str(e))
                     except Exception:
+                        # Observability should never crash the primary application logic.
+                        # If the logger/metrics sink is down, there is no choice but to drop the event.
                         pass  # fallback: ignore
 
-            # --- Logs ---
+            # Emit Logs: Processed synchronously within the flush task
             for level, event, payload in self.log_events:
                 try:
                     if level == "info":
@@ -130,14 +143,15 @@ class ObservabilityCollector:
                     except Exception:
                         pass
 
-            # --- DLQs ---
+            # DLQs: These involve network I/O to Redis, so spawn
+            # independent tasks to allow the flush to finish quickly.
             for queue, payload in self.dlq_events:
                 # run DLQ writes in safe background coroutine
                 dlq_task = asyncio.create_task(self._dlq_safe_push(queue, payload))
                 self.flush_registry.add(dlq_task)
                 dlq_task.add_done_callback(self.flush_registry.discard)
 
-            # Clear after flush
+            # Clear buffers after flush
             self.metric_events.clear()
             self.log_events.clear()
             self.dlq_events.clear()

@@ -2,6 +2,7 @@ from locust import HttpUser, task, between
 import random
 import string
 
+"""Does the system crash under pressure, and with ridiculous bad data"""
 class ChaosUser(HttpUser):
     wait_time = between(0.1, 0.8)  # Max speed
 

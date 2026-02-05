@@ -1,6 +1,12 @@
 import json
 import asyncio
 
+
+"""
+Redis-backed buffer for in-flight transactions.
+Ensures that transactions that have been processed but not yet persisted 
+to the main database are visible to the feature engine for immediate subsequent requests, Consistency
+"""
 class PendingTracker:
     def __init__(self, redis, ttl_seconds: int):
         self.redis = redis
@@ -19,6 +25,8 @@ class PendingTracker:
             await pipe.execute()
 
     async def remove(self, member_id: str, transaction_id: str):
+        # Note: Should be updated to a LUA Script
+        # Assumption: Transaction are infrequent, and members dont do about 10 transaction per second
         key = self._key(member_id)
         entries = await self.redis.lrange(key, 0, -1)
 

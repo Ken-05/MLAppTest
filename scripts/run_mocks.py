@@ -1,6 +1,7 @@
 from fastapi import FastAPI
 import uvicorn
 
+"""Mock Server for initial early tests"""
 app = FastAPI()
 
 @app.get("/member_data/{mid}")

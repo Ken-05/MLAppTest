@@ -1,6 +1,9 @@
 import httpx, sys
 
-
+"""
+CI/CD Gatekeeper: Validates system performance against defined Service Level Agreements (SLA).
+Exits with code 1 if the cumulative P95 latency exceeds the maximum threshold.
+"""
 def check_sla(threshold_ms=100.0):
     try:
         resp = httpx.get("http://localhost:8080/metrics", timeout=60)
@@ -16,7 +19,6 @@ def check_sla(threshold_ms=100.0):
         failed = False
         total_p95 = 0
         for stage in stages:
-            # Path: metrics["latencies"][stage]["p95_ms"]
             p95 = metrics["latencies"][stage]["p95_ms"]
             print(f"{stage:20} | {p95:10.2f}")
             total_p95 += p95

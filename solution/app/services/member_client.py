@@ -6,7 +6,12 @@ from solution.app.config import settings
 from solution.app.observability.metrics import metrics
 from solution.app.services.resilience import CircuitBreaker, ConcurrencyLimiter
 
-
+""" 
+Client for interacting with the external Member Data service. 
+Implements the Service Agent pattern with built-in resilience: 
+    Circuit Breakers prevent cascading failures, and Concurrency 
+    Limiters protect the downstream service from being overwhelmed.
+"""
 class MemberDataClient:
     def __init__(self, client: httpx.AsyncClient, breaker_get : CircuitBreaker, breaker_post: CircuitBreaker, limiter: ConcurrencyLimiter):
         self.client = client

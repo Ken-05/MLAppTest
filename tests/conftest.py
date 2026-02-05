@@ -1,4 +1,3 @@
-# tests/conftest.py
 import pytest
 import pytest_asyncio
 import httpx
@@ -9,12 +8,18 @@ from solution.app.services.feature_engine import FeatureEngine
 from solution.app.services.pending_tracker import PendingTracker
 from solution.app.services.resilience import CircuitBreaker, ConcurrencyLimiter
 
+
+"""
+Global test configuration and shared fixtures.
+Handles some lifecycle management for external dependencies like Redis and HTTP clients.
+"""
 @pytest.fixture
 def feature_engine():
     return FeatureEngine()
 
 @pytest.fixture
 def unsorted_history():
+    """Provides a list of transactions out of chronological order to test sorting logic."""
     return [
         MemberData(memberId="m1", lastTransactionUtcTs="2024-03-02T10:00:00Z",
                    lastTransactionPointsBought=20.0, lastTransactionRevenueUsd=10.0, lastTransactionType="BUY"),
@@ -26,6 +31,7 @@ def unsorted_history():
 
 @pytest_asyncio.fixture
 async def tracker():
+    """Provides a PendingTracker instance connected to a dedicated test Redis database."""
     client = redis.from_url("redis://localhost:6379/1", decode_responses=True)
     yield PendingTracker(client, ttl_seconds = 600)
     await client.close()
@@ -59,6 +65,7 @@ def resilience_components():
 
 @pytest_asyncio.fixture(autouse=True)
 async def clean_redis():
+    """Ensures a fresh state by wiping the test Redis database before every test."""
     client = redis.from_url("redis://localhost:6379/1")
     await client.flushdb()
     await client.close()

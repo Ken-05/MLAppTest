@@ -3,7 +3,11 @@ from typing import List, Dict, Any, Optional
 import numpy as np
 from solution.app.schemas import TransactionIn, MemberFeatures, MemberData
 
-
+"""
+Logic for transforming raw transaction history and current event data into 
+numerical features for machine learning models. Handles data cleaning, 
+time-sorting, and statistical aggregations via NumPy.
+"""
 class FeatureEngine:
     @staticmethod
     def _safe_float(val: Any, default: float = 0.0) -> float:
@@ -18,6 +22,7 @@ class FeatureEngine:
 
     @staticmethod
     def sort_transactions_by_time(transactions: List[MemberData], reverse: bool = True) -> List[MemberData]:
+        """Ensures history is chronological for correct time-based slicing."""
         def get_timestamp(txn: MemberData):
             ts = txn.lastTransactionUtcTs
             if not ts:
@@ -80,6 +85,7 @@ class FeatureEngine:
         pts = np.nan_to_num(pts, nan=0.0)
         rev = np.nan_to_num(rev, nan=0.0)
 
+        # Explicitly cast to float() to ensure compatibility with Pydantic/JSON serialization
         return MemberFeatures(
             AVG_POINTS_BOUGHT=float(np.nan_to_num(np.mean(pts), nan=0.0)),
             AVG_REVENUE_USD=float(np.nan_to_num(np.mean(rev), nan=0.0)),

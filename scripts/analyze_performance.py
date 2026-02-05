@@ -2,7 +2,10 @@ import httpx
 import statistics
 import sys
 
-
+"""
+Production Audit Tool: Generates a high-level summary of system health, 
+latency distributions, and resilience triggers (Circuit Breakers/DLQs).
+"""
 def analyze():
     print("--- Final Production Performance Audit ---")
     try:
@@ -16,7 +19,6 @@ def analyze():
         print("-" * 55)
 
         for s in stages:
-            # Using exact requested structure: metrics["latencies"][stage][metric]
             count = stats["latencies"][s]["count"]
             avg = stats["latencies"][s]["avg_ms"]
             p95 = stats["latencies"][s]["p95_ms"]

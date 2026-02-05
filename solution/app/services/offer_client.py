@@ -5,7 +5,10 @@ from solution.app.schemas import OfferRequest
 from solution.app.observability.metrics import metrics
 from solution.app.services.resilience import CircuitBreaker, ConcurrencyLimiter
 
-
+"""
+Client for the final offer assignment service.
+Translates ML predictions into a specific member offer.
+"""
 class OfferClient:
     def __init__(self, client: httpx.AsyncClient, breaker: CircuitBreaker, limiter: ConcurrencyLimiter):
         self.client = client

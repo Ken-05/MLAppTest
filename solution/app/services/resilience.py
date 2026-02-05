@@ -4,12 +4,23 @@ import asyncio
 from enum import Enum
 from typing import Callable, Awaitable, Any
 
+"""
+Resilience patterns for external service communication.
+Includes a 
+    Circuit Breaker to prevent cascading failures, 
+    Concurrency Limiter (Semaphore) to manage outgoing request pressure.
+"""
+
 class CircuitState(str, Enum):
     CLOSED = "closed"
     OPEN = "open"
     HALF_OPEN = "half_open"
 
 class CircuitBreaker:
+    """
+    State machine that monitors service health.
+    Transitions: CLOSED -> OPEN (on failures) -> HALF_OPEN (after cooldown) -> CLOSED (on success).
+    """
     def __init__(self, failure_threshold: int = 5, recovery_time: int = 30):
         self.failure_threshold = failure_threshold
         self.recovery_time = recovery_time
@@ -42,6 +53,10 @@ class CircuitBreaker:
 
 
 class ConcurrencyLimiter:
+    """
+    Limits the number of concurrent outgoing requests using an asyncio Semaphore.
+    Prevents the application from exhausting file descriptors or overwhelming targets.
+    """
     def __init__(self, limit: int):
         self.semaphore = asyncio.Semaphore(limit)
 

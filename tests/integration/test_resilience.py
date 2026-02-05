@@ -3,18 +3,24 @@ import asyncio
 from solution.app.services.resilience import CircuitBreaker, ConcurrencyLimiter, CircuitState
 from tests.conftest import resilience_components_3
 
-
+"""
+Tests for the Resilience layer.
+Validates the state machine transitions of the Circuit Breaker and 
+the traffic-shaping logic of the Concurrency Limiter.
+"""
 # --------------------------
 # CircuitBreaker Tests
 # --------------------------
 @pytest.mark.asyncio
 async def test_circuit_allows_initial_requests(resilience_components_3):
+    """Tests that the breaker ALLOWS initial requests."""
     breaker = resilience_components_3["breaker"]
     assert await breaker.allow_request() is True
     assert breaker.state == CircuitState.CLOSED
 
 @pytest.mark.asyncio
 async def test_circuit_opens_after_threshold_failures(resilience_components_3):
+    """Tests that the breaker moves to OPEN and blocks requests after N failures."""
     breaker = resilience_components_3["breaker"]
 
     breaker.record_failure()
@@ -28,6 +34,7 @@ async def test_circuit_opens_after_threshold_failures(resilience_components_3):
 
 @pytest.mark.asyncio
 async def test_circuit_transitions_to_half_open_after_recovery():
+    """Tests that the breaker allows 'probationary' traffic after the recovery timeout."""
     breaker = CircuitBreaker(failure_threshold=1, recovery_time=0.5)
 
     breaker.record_failure()
@@ -41,6 +48,7 @@ async def test_circuit_transitions_to_half_open_after_recovery():
 
 
 def test_circuit_closes_on_success_after_half_open():
+    """ Tests that the breaker closes if half open and success occurs """
     breaker = CircuitBreaker(failure_threshold=1, recovery_time=5)
 
     breaker.record_failure()
@@ -54,6 +62,7 @@ def test_circuit_closes_on_success_after_half_open():
 
 
 def test_circuit_reopens_on_failure_after_half_open():
+    """ Tests that the breaker reopens if half open and failure occurs """
     breaker = CircuitBreaker(failure_threshold=1, recovery_time=5)
 
     breaker.state = CircuitState.HALF_OPEN
@@ -62,6 +71,9 @@ def test_circuit_reopens_on_failure_after_half_open():
     assert breaker.state == CircuitState.OPEN
 
 
+# Initial test when only one request was allowed to pass through
+# HALF_OPEN breaker as opposed to 20% now
+#
 # @pytest.mark.asyncio
 # async def test_circuit_breaker_half_open_exhaustion():
 #     """
@@ -94,6 +106,7 @@ def test_circuit_reopens_on_failure_after_half_open():
 
 @pytest.mark.asyncio
 async def test_concurrency_limiter_allows_task_execution(resilience_components):
+    """ Test that the limiter allows tasks to execute """
     limiter = resilience_components["limiter"]
 
     async def sample_task():
@@ -105,6 +118,10 @@ async def test_concurrency_limiter_allows_task_execution(resilience_components):
 
 @pytest.mark.asyncio
 async def test_concurrency_limiter_enforces_limit(resilience_components):
+    """
+    Verifies that tasks are serialized when the concurrency limit is reached.
+    If limit=1, Task B must wait for Task A to finish.
+    """
     limiter = resilience_components["limiter"]
     order = []
 
@@ -127,6 +144,10 @@ async def test_concurrency_limiter_enforces_limit(resilience_components):
 
 @pytest.mark.asyncio
 async def test_concurrency_limiter_propagates_exceptions(resilience_components):
+    """
+    Ensures the limiter doesn't permanently lock (deadlock) if a task fails.
+    The semaphore must be released regardless of success or failure.
+    """
     limiter = resilience_components["limiter"]
 
     async def failing_task():

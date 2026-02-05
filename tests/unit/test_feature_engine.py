@@ -6,8 +6,13 @@ from solution.app.services.feature_engine import FeatureEngine
 from solution.app.schemas import TransactionIn, MemberFeatures, MemberData
 
 
+"""
+Unit tests for the FeatureEngine.
+Focuses on mathematical accuracy, data cleaning, and chronological sorting.
+"""
 
 def test_feature_engine_basic():
+    """Verifies that averages and ratios are calculated correctly for a standard history."""
     history = [
         TransactionIn(
             lastTransactionPointsBought=100,
@@ -41,6 +46,13 @@ def test_feature_engine_basic():
 
 
 def test_feature_engine_comprehensive_edge_cases():
+    """
+    Ensures the engine handles 'dirty' inputs without crashing:
+    1. Empty history lists.
+    2. Dirty Data and NaNs
+    2. Non-ISO garbage date strings.
+    3. Missing (None) numerical fields.
+    """
     # Test 1: Empty History
     current = TransactionIn(memberId="m1", lastTransactionPointsBought=100, lastTransactionUtcTs="2024-03-05T10:20:12Z")
     features = FeatureEngine.compute_features(current, [])
@@ -94,7 +106,7 @@ def test_feature_engine_extremes():
 
 
 def test_sort_transactions_chronological(feature_engine, unsorted_history):
-    """Verify that reverse=False gives us Oldest -> Newest."""
+    """Verify that an unsorted data gets sorted"""
     sorted_data = feature_engine.sort_transactions_by_time(unsorted_history, reverse=False)
 
     assert sorted_data[0].lastTransactionUtcTs == "2024-03-01T10:00:00Z"
@@ -103,6 +115,11 @@ def test_sort_transactions_chronological(feature_engine, unsorted_history):
 
 
 def test_last_3_calculation_with_unsorted_input(feature_engine, unsorted_history):
+    """
+    Verifies that 'Last 3' features sort the data before slicing.
+    Even if history is provided out of order, the window should pick the most recent events.
+    """
+
     current = TransactionIn(
         memberId="m1",
         lastTransactionUtcTs="2024-03-04T10:00:00Z",
@@ -120,6 +137,7 @@ def test_last_3_calculation_with_unsorted_input(feature_engine, unsorted_history
 
 
 def test_days_since_with_unsorted_history(feature_engine, unsorted_history):
+    """ Tests days since last transaction logic """
     current = TransactionIn(
         memberId="m1",
         lastTransactionUtcTs="2024-03-05T10:00:00Z",
@@ -133,6 +151,7 @@ def test_days_since_with_unsorted_history(feature_engine, unsorted_history):
 
 
 def test_edge_case_empty_history(feature_engine):
+    """ Tests empty history with a transaction """
     current = TransactionIn(
         memberId="m1",
         lastTransactionUtcTs="2024-03-05T10:00:00Z",

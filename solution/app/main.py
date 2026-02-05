@@ -48,6 +48,11 @@ async def lifespan(app: FastAPI):
     # Global flush registry for per-request collectors
     app.state.flush_registry = set()
 
+    # Performance Optimization: Offloads blocking CPU tasks (Feature Engineering)
+    # to 40 background threads, keeping the main Event Loop free for I/O.
+    #loop = asyncio.get_running_loop()
+    #loop.set_default_executor(ThreadPoolExecutor(max_workers=32))
+
     yield
     # Ensure all background observability tasks (logs/metrics) are completed
     # before the worker shuts down to prevent data loss.

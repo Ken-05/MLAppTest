@@ -6,21 +6,32 @@ import redis.asyncio as aioredis
 from solution.app.config import settings
 from solution.app.schemas import ResponseStatus
 
+
+"""
+End-to-End (E2E) Test Suite.
+Verifies the complete lifecycle of a transaction across the Processor, 
+Redis (Idempotency/Pending), and the downstream Member Data Service.
+"""
+
 @pytest.mark.asyncio
 async def test_e2e_with_redis_cleanup_no_ts():
+    """
+    Scenario: User submits a transaction without a timestamp.
+    Verifies:
+    1. System handles 'UNRECORDED' timestamp gracefully.
+    2. Idempotency key is set.
+    3. The background task successfully clears the PendingTracker after processing.
+    """
     async with httpx.AsyncClient(base_url="http://localhost:8080") as client:
         r = aioredis.from_url(settings.REDIS_URL, decode_responses=True)
         await r.flushdb()
         mid = "user1_e2e_audit"
 
         resp = await client.post("/process-transaction", json={"memberId": mid, "lastTransactionPointsBought": 10})
-        if resp.status_code != 200:
-            print(f"ERROR BODY: {resp.text}")
+        # if resp.status_code != 200:
+        #     print(f"ERROR BODY: {resp.text}")
         assert resp.status_code == 200
-        # Debugging helper
-        all_keys = await r.keys("*")
-        print(f"DEBUG: All keys currently in Redis: {all_keys}")
-        print(f"DEBUG: Looking for: seen:{mid}:None")
+
 
         # Verify Idempotency exists immediately
         assert await r.exists(f"seen:{mid}:UNRECORDED")  # Assuming no TS sent
@@ -40,6 +51,12 @@ async def test_e2e_with_redis_cleanup_no_ts():
 
 @pytest.mark.asyncio
 async def test_e2e_and_side_effects():
+    """
+    Scenario: Standard transaction with full payload.
+    Verifies immediate vs. eventual side effects:
+    - Immediate: Idempotency key exists in Redis upon response.
+    - Eventual: Background worker removes the transaction from the 'pending' list.
+    """
     async with httpx.AsyncClient(base_url="http://localhost:8080") as client:
         r = aioredis.from_url(settings.REDIS_URL, decode_responses=True)
         await r.flushdb()
@@ -67,13 +84,18 @@ async def test_e2e_and_side_effects():
 
         pending = await r.lrange(f"pending:{member_id}", 0, -1)
         assert len(pending) == 0, "Background task failed to remove transaction from PendingTracker"
-        # assert len(pending) == 1, "BNo fial"
         await r.flushdb()
         await r.close()
 
 
 @pytest.mark.asyncio
 async def test_multi_member_interleaved_transactions():
+    """
+    Scenario: Multiple unique members sending transactions simultaneously.
+    Verifies:
+    - Isolated idempotency keys for different member IDs.
+    - Independent 'pending' lists are cleared correctly without cross-contamination.
+    """
     async with httpx.AsyncClient(base_url="http://localhost:8080") as client:
         r = aioredis.from_url(settings.REDIS_URL, decode_responses=True)
         await r.flushdb()
@@ -125,6 +147,11 @@ async def test_multi_member_interleaved_transactions():
 
 @pytest.mark.asyncio
 async def test_multi_member_history_persistence():
+    """
+    Scenario: Cross-service data validation.
+    Verifies that transactions sent to the Processor (:8080) are actually
+    persisted in the Member Service database (:8083) after background processing.
+    """
     async with httpx.AsyncClient() as client:
         r = aioredis.from_url(settings.REDIS_URL, decode_responses=True)
         await r.flushdb()
@@ -175,6 +202,12 @@ async def test_multi_member_history_persistence():
 
 @pytest.mark.asyncio
 async def test_five_sequential_transactions_persistence():
+    """
+    Scenario: High-frequency sequential transactions for a single member.
+    Verifies:
+    - Persistence reliability over multiple events.
+    - Data integrity: Matches sent points vs. received points in history.
+    """
     async with httpx.AsyncClient() as client:
         r = aioredis.from_url(settings.REDIS_URL, decode_responses=True)
         await r.flushdb()
@@ -215,6 +248,13 @@ async def test_five_sequential_transactions_persistence():
 
 @pytest.mark.asyncio
 async def test_end_to_end_logic_audit():
+    """
+    Scenario: Large-scale Business Logic Audit.
+    Verifies:
+    1. Feature Engine + Prediction correctly routes High-Value vs. Low-Value users.
+    2. Offers match specific propensity scores (50% Discount vs 35% Bonus).
+    3. 100% Data persistence across 10 distinct member records.
+    """
     async with httpx.AsyncClient() as client:
         r = aioredis.from_url(settings.REDIS_URL, decode_responses=True)
         await r.flushdb()
