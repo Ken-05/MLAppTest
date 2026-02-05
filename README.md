@@ -7,7 +7,7 @@ A FastAPI-based orchestrator that processes member transactions through a multi-
 
 ## Core Capabilities
 
-* **Graceful Degradation:** The system "fails soft." If downstream ML or Member services are unreachable or circuit breakers are open, it returns a `DEGRADED` status and a `DEFAULT_OFFER` rather than a `500` error.
+* **Graceful Degradation:** The system "fails fast" and "fails soft." If downstream ML or Member services are unreachable or taking a lot of time or circuit breakers are open, it quickly returns a `DEGRADED` status and a `DEFAULT_OFFER` rather than a `500` error.
 * **Async Performance:** Utilizes `asyncio.to_thread` with a custom `ThreadPoolExecutor` (32 workers) to offload CPU-intensive NumPy feature engineering, ensuring the main event loop remains responsive.
 * **Read-After-Write Consistency:** Implements a **Pending Tracker** in Redis to cache transactions currently in flight, merging them with persistent history to ensure ML models see the most recent data.
 * **Idempotency:** Redis-backed keys prevent duplicate processing of identical transaction timestamps for the same member.
